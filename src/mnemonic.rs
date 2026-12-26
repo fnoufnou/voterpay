@@ -59,6 +59,30 @@ fn pbkdf2_sha512(password: &[u8], salt: &[u8], rounds: u32) -> Zeroizing<[u8; 64
     out
 }
 
+/// A new 24-word phrase from 32 bytes of the operating system's randomness.
+pub fn generate() -> Result<Zeroizing<String>> {
+    let mut entropy = Zeroizing::new([0u8; 32]);
+    getrandom::fill(entropy.as_mut_slice()).map_err(|_| Error("no randomness".to_owned()))?;
+    Ok(phrase_of(&entropy))
+}
+
+/// The 24-word phrase of 32 bytes of entropy (the checksum is the first byte of its SHA-256).
+pub fn phrase_of(entropy: &[u8; 32]) -> Zeroizing<String> {
+    let list = words();
+    let mut bits = Zeroizing::new(entropy.to_vec());
+    bits.push(Sha256::digest(entropy)[0]);
+    let mut out = Vec::with_capacity(24);
+    for i in 0..24 {
+        let mut index = 0usize;
+        for b in 0..11 {
+            let bit = i * 11 + b;
+            index = (index << 1) | usize::from((bits[bit / 8] >> (7 - bit % 8)) & 1);
+        }
+        out.push(list[index]);
+    }
+    Zeroizing::new(out.join(" "))
+}
+
 /// Check a phrase: 24 (or 18, 21) words of the English list with a correct checksum.
 pub fn check(phrase: &str) -> Result<()> {
     if !phrase.is_ascii() {
@@ -81,10 +105,8 @@ pub fn check(phrase: &str) -> Result<()> {
     }
     let checksum_bits = given.len() * 11 / 33;
     let entropy_bits = bits.len() - checksum_bits;
-    let entropy: Vec<u8> = bits[..entropy_bits]
-        .chunks(8)
-        .map(|c| c.iter().fold(0u8, |acc, b| (acc << 1) | u8::from(*b)))
-        .collect();
+    let entropy: Vec<u8> =
+        bits[..entropy_bits].chunks(8).map(|c| c.iter().fold(0u8, |acc, b| (acc << 1) | u8::from(*b))).collect();
     let hash = Sha256::digest(&entropy);
     for (i, bit) in bits[entropy_bits..].iter().enumerate() {
         if ((hash[i / 8] >> (7 - i % 8)) & 1 == 1) != *bit {
@@ -148,6 +170,10 @@ mod tests {
     #[test]
     fn a_mistyped_phrase_is_refused() {
         check(W0).unwrap();
+        assert_eq!(&*phrase_of(&[0u8; 32]), W0);
+        let new = generate().unwrap();
+        check(&new).unwrap();
+        assert_ne!(*new, *generate().unwrap());
         let wrong = W0.replace(" art", " abandon");
         assert!(check(&wrong).unwrap_err().0.contains("checksum"));
     }

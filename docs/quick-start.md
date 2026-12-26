@@ -1,95 +1,64 @@
 # Quick start
 
-You need approximately one hour. The first payment comes at least two days after your declaration.
+Setting up takes about fifteen minutes. After that you wait for the network: with a daily share, your first payout follows two to three days after you announce it.
 
-## 1. What you need
+## Before you start
 
-- A registered validator on the testnet.
-- A Linux machine with your own relay and your own indexer. Both must run Heartwood Core v0.2.2 or a compatible release. See `docs/operating.md` of Heartwood Core.
-- A separate wallet account for the payouts. Do not use the validator account.
+Make sure you have:
 
-Do not run voterpay on the machine that has the consensus key of your validator.
+- a registered validator on the testnet
+- your own relay and indexer, running Heartwood Core v0.2.2 or a compatible release
+- a Linux machine with systemd and 3 GB of free disk space that can reach both
+- pen and paper, for the 24 words of your new payout wallet
 
-## 2. Make the user and the directories
+You can use your validator's node, but a separate server or container is safer. [Keys and risks](keys-and-risks.md#where-to-install-it) explains why.
 
-Do these steps as root.
+If your relay and indexer are on another machine, let this one reach their API ports (17669 and 17670 on the testnet). Keep that connection on a private network, because the traffic isn't encrypted.
 
-```sh
-useradd --system --home-dir /var/lib/voterpay --shell /usr/sbin/nologin voterpay
-install -d -o voterpay -g voterpay -m 700 /etc/voterpay /etc/voterpay/network /var/lib/voterpay
-install -m 755 target/release/voterpay /usr/local/bin/voterpay
-```
-
-Copy `network.json` and `milestones.json` from the `crypto` directory of your relay to `/etc/voterpay/network`. Copy them again after each update of your relay.
-
-Copy `deploy/voterpay.example.json` to `/etc/voterpay/voterpay.json`. Fill in the name of your validator.
+## 1. Run the installer
 
 ```sh
-chown -R voterpay:voterpay /etc/voterpay
+curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh | sudo bash
 ```
 
-## 3. Make the key file
+It asks you for:
 
-Make a new account in your wallet. Write down its address and its 24 words. Then put the words in a private file, and put a long passphrase in a second private file. Use an editor, so that the words do not go into the shell history.
+- the addresses of your relay and indexer, which it tests right away
+- the name of your validator
+- a payout wallet. Let it make a new one and write down the 24 words, or use one you already made for this
+- automatic top-ups from your validator wallet. The default is no, and that's the safe choice
+- a Telegram bot, if you want messages on your phone
+
+Did something go wrong halfway, or did you change your mind? Type `voterpay setup` to go through the questions again. It keeps what you already filled in.
+
+## 2. Announce your share
+
+The installer ends with your payout address. You can always look it up again with `voterpay address`.
+
+Now open your validator wallet and send a `SHARE_DECLARE`. Use the payout address as the address you pay from.
+
+**Double-check this one.** It's easy to fill in your validator's own address here, and then your payouts don't count. You can correct it with a new announcement, but that takes at least 24 hours to kick in, so you'd miss your first interval.
+
+## 3. Fill the payout wallet
+
+Send enough ROOT for about three payouts, plus a little for the fees. As a guide: paying 340 voters costs around 0.3 ROOT in fees. Did you switch on automatic top-ups? Then you can skip this step.
+
+## 4. Check that you're ready
 
 ```sh
-install -o voterpay -g voterpay -m 600 /dev/null /etc/voterpay/payout.pass
-install -o voterpay -g voterpay -m 600 /dev/null /etc/voterpay/phrase
-nano /etc/voterpay/payout.pass
-nano /etc/voterpay/phrase
-runuser -u voterpay -- voterpay import --mnemonic-file /etc/voterpay/phrase --expect YOUR_PAYOUT_ADDRESS
-shred -u /etc/voterpay/phrase
+voterpay status
 ```
 
-The command writes the key file only if the words make the address that you gave.
+If it says nothing about your payout address, you're all set.
 
-## 4. Declare the share
+## What happens next
 
-Show the payout address:
+Your share starts at the first interval that begins at least 24 hours after your announcement. When that interval ends, Voterpay pays your voters within a few hours. You don't have to do anything.
 
-```sh
-runuser -u voterpay -- voterpay address
-```
+You have one full interval to pay, so there's time to fix things if something is wrong. After that the result is final and everyone can see it.
 
-Send `SHARE_DECLARE` from the validator account, with your wallet. Fill in this address as the payout address ("Paid from address").
+Curious? Use `voterpay plan` to see what's still owed. After a good payout it says `0 ROOT`.
 
-**Make sure that this is the payout address, and not the validator address.** A payment from a different address does not count. You cannot repair this for the first interval, because a new declaration takes effect 24 hours later at the earliest.
+## Removing Voterpay
 
-Then check it:
-
-```sh
-runuser -u voterpay -- voterpay check
-```
-
-There must be no message about the payout address.
-
-## 5. Put ROOT on the payout account
-
-Send sufficient ROOT for three intervals, plus the fees. Fees are approximately 0.3 ROOT for 340 voters. As an alternative, use the [automatic top-up](scenarios.md#automatic-top-up).
-
-## 6. Start the timer
-
-```sh
-cp deploy/voterpay.service deploy/voterpay.timer /etc/systemd/system/
-systemctl daemon-reload
-systemctl enable --now voterpay.timer
-```
-
-The service starts an alert unit when it needs you. To get the alerts in Telegram, install `deploy/voterpay-alert` in `/usr/local/bin`, copy `deploy/voterpay-alert.service` to `/etc/systemd/system`, and put the bot token and the chat ID in `/etc/voterpay/alert.env`. The script needs `curl` and `jq`. To use a different channel, replace the script.
-
-## 7. When the first payment comes
-
-1. The declaration takes effect at the first start of an interval that is at least 24 hours after its block.
-2. The interval must end: one day later, or seven days later.
-3. The first hourly run after a final block pays the voters.
-
-You have one full interval to pay after the end. After that, the result is final.
-
-Look at the first payment:
-
-```sh
-journalctl -u voterpay
-runuser -u voterpay -- voterpay plan
-```
-
-After a good payment, `plan` shows `"owed_total": "0 ROOT"`.
+Pay your voters first, and make sure you still have the 24 words of your payout wallet. Then switch it off with `voterpay stop`. As long as you leave the files in place, `voterpay start` picks up where you left off.

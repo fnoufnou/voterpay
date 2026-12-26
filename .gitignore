@@ -2,3 +2,4 @@ target/
 *.key
 *.pass
 alert.env
+telegram.env

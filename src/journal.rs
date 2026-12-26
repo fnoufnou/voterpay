@@ -89,7 +89,13 @@ impl Pending {
                 hex: e.get("hex").and_then(Value::as_str).ok_or_else(bad)?.to_owned(),
                 outputs,
                 included_at: e.get("included_at").and_then(Value::as_u64),
-                former: e.get("former").and_then(Value::as_array).into_iter().flatten().filter_map(|f| f.as_str().map(str::to_owned)).collect(),
+                former: e
+                    .get("former")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| f.as_str().map(str::to_owned))
+                    .collect(),
             });
         }
         let intervals = value.get("intervals").and_then(Value::as_array).ok_or_else(bad)?;
@@ -152,8 +158,7 @@ impl Journal {
             .write(true)
             .open(dir.join("lock"))
             .map_err(fail("the lock file"))?;
-        lock.try_lock()
-            .map_err(|_| Error("another run holds the lock; this run stops".to_owned()))?;
+        lock.try_lock().map_err(|_| Error("another run holds the lock; this run stops".to_owned()))?;
         Ok(Journal { dir: dir.to_path_buf(), _lock: lock })
     }
 

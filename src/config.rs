@@ -98,10 +98,28 @@ impl Config {
     pub fn parse(text: &str) -> Result<Config> {
         let value: Value = serde_json::from_str(text).map_err(fail("the configuration"))?;
         let known = [
-            "validator", "relay", "indexer", "crypto_dir", "key_file", "passphrase_file", "state_dir", "memo",
-            "min_payout", "fee_percent", "max_outputs", "reserve", "confirmations", "confirm_timeout_seconds",
-            "runway_intervals", "deadline_warning_hours", "max_indexer_lag_blocks", "top_up_key_file",
-            "top_up_passphrase_file", "top_up_extra", "max_batch", "other_payout_addresses",
+            "validator",
+            "relay",
+            "indexer",
+            "crypto_dir",
+            "key_file",
+            "passphrase_file",
+            "state_dir",
+            "memo",
+            "min_payout",
+            "fee_percent",
+            "max_outputs",
+            "reserve",
+            "confirmations",
+            "confirm_timeout_seconds",
+            "runway_intervals",
+            "deadline_warning_hours",
+            "max_indexer_lag_blocks",
+            "top_up_key_file",
+            "top_up_passphrase_file",
+            "top_up_extra",
+            "max_batch",
+            "other_payout_addresses",
         ];
         if let Some(map) = value.as_object()
             && let Some(unknown) = map.keys().find(|k| !known.contains(&k.as_str()))
@@ -160,7 +178,9 @@ impl Config {
                 Some(Value::Array(list)) if list.iter().all(Value::is_string) => {
                     list.iter().filter_map(Value::as_str).map(str::to_owned).collect()
                 }
-                Some(_) => return Err(Error("other_payout_addresses must be a list of addresses".to_owned())),
+                Some(_) => {
+                    return Err(Error("other_payout_addresses must be a list of addresses".to_owned()));
+                }
             },
         };
         if config.top_up_key_file.is_some() != config.top_up_passphrase_file.is_some() {
@@ -206,7 +226,10 @@ mod tests {
         assert!(Config::parse(&half).is_err());
         let same = MINIMAL.replace("}", ", \"top_up_key_file\": \"/k\", \"top_up_passphrase_file\": \"/tp\" }");
         assert!(Config::parse(&same).is_err());
-        let good = MINIMAL.replace("}", ", \"top_up_key_file\": \"/t\", \"top_up_passphrase_file\": \"/tp\", \"top_up_extra\": \"5\" }");
+        let good = MINIMAL.replace(
+            "}",
+            ", \"top_up_key_file\": \"/t\", \"top_up_passphrase_file\": \"/tp\", \"top_up_extra\": \"5\" }",
+        );
         let config = Config::parse(&good).unwrap();
         assert_eq!(config.top_up_extra, 5);
     }

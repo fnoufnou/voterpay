@@ -42,8 +42,7 @@ pub struct Http {
 impl Transport for Http {
     fn post(&self, route: &str, body: &str) -> Result<(u16, String)> {
         let what = format!("calling {} {route}", self.address);
-        let mut stream =
-            TcpStream::connect_timeout(&self.address, self.timeout).map_err(fail(&what))?;
+        let mut stream = TcpStream::connect_timeout(&self.address, self.timeout).map_err(fail(&what))?;
         stream.set_read_timeout(Some(self.timeout)).map_err(fail(&what))?;
         stream.set_write_timeout(Some(self.timeout)).map_err(fail(&what))?;
         let request = format!(
@@ -69,9 +68,9 @@ fn parse_reply(raw: &[u8]) -> std::result::Result<(u16, String), String> {
         .and_then(|line| line.split_whitespace().nth(1))
         .and_then(|code| code.parse().ok())
         .ok_or("the answer has no status")?;
-    let chunked = head.lines().any(|line| {
-        line.to_ascii_lowercase().starts_with("transfer-encoding:") && line.contains("chunked")
-    });
+    let chunked = head
+        .lines()
+        .any(|line| line.to_ascii_lowercase().starts_with("transfer-encoding:") && line.contains("chunked"));
     let body = if chunked { dechunk(body)? } else { body.to_owned() };
     Ok((status, body))
 }
@@ -86,10 +85,7 @@ fn dechunk(mut rest: &str) -> std::result::Result<String, String> {
             return Ok(out);
         }
         out.push_str(after.get(..size).ok_or("a chunk is cut short")?);
-        rest = after
-            .get(size..)
-            .and_then(|tail| tail.strip_prefix("\r\n"))
-            .ok_or("a chunk has no end")?;
+        rest = after.get(size..).and_then(|tail| tail.strip_prefix("\r\n")).ok_or("a chunk has no end")?;
     }
 }
 
@@ -246,11 +242,7 @@ fn block_of(value: Option<&Value>, timestamp: Option<&Value>) -> Result<Block> {
 impl<'a> Api<'a> {
     /// The API behind `transport` for the network named `network` (as `network.json` names it).
     pub fn new(transport: &'a dyn Transport, network: &str) -> Api<'a> {
-        Api {
-            transport,
-            network: json!({ "blockchain": "iceroot", "network": network }),
-            sleep: std::thread::sleep,
-        }
+        Api { transport, network: json!({ "blockchain": "iceroot", "network": network }), sleep: std::thread::sleep }
     }
 
     /// One call: the request is `fields` with the network identifier added. A retriable error
@@ -269,9 +261,8 @@ impl<'a> Api<'a> {
             if status == 200 {
                 return Ok(answer);
             }
-            let retriable = answer.get("retriable").and_then(Value::as_bool) == Some(true)
-                || status == 503
-                || status == 429;
+            let retriable =
+                answer.get("retriable").and_then(Value::as_bool) == Some(true) || status == 503 || status == 429;
             if !retriable || attempt == RETRIES {
                 let message = answer.get("message").and_then(Value::as_str).unwrap_or("error");
                 let refusal = answer.pointer("/details/refusal").and_then(Value::as_str);
@@ -301,9 +292,9 @@ impl<'a> Api<'a> {
     /// `/indexer/status`.
     pub fn indexer_status(&self) -> Result<IndexerStatus> {
         let answer = self.call("/indexer/status", json!({}))?;
-        let relay = answer.get("relay").and_then(|relay| {
-            Some((relay.get("tip_index")?.as_u64()?, relay.get("synced")?.as_bool()?))
-        });
+        let relay = answer
+            .get("relay")
+            .and_then(|relay| Some((relay.get("tip_index")?.as_u64()?, relay.get("synced")?.as_bool()?)));
         Ok(IndexerStatus {
             state: text(answer.get("state"), "state")?.to_owned(),
             chain_id: number(answer.get("chain_id"), "chain id")?,
@@ -370,7 +361,8 @@ impl<'a> Api<'a> {
             let start_ms = number(item.get("start_ms"), "start_ms")?;
             intervals.push(Interval {
                 start_ms,
-                epoch_ms: start_ms.saturating_sub(number(item.get("start_seconds"), "start_seconds")?.saturating_mul(1000)),
+                epoch_ms: start_ms
+                    .saturating_sub(number(item.get("start_seconds"), "start_seconds")?.saturating_mul(1000)),
                 end_ms: number(item.get("end_ms"), "end_ms")?,
                 state,
                 payout_address: text(item.pointer("/terms/payout_address"), "payout address")?.to_owned(),
@@ -514,10 +506,7 @@ impl<'a> Api<'a> {
     /// The latest vote of `voter` up to `max_block`: whether it names `validator`, and when it
     /// was cast (milliseconds since 1970).
     pub fn latest_vote(&self, voter: &str, validator: &str, max_block: u64) -> Result<Option<(bool, u64)>> {
-        let answer = self.call(
-            "/search/votes",
-            json!({ "voter": voter, "max_block": max_block, "limit": 1 }),
-        )?;
+        let answer = self.call("/search/votes", json!({ "voter": voter, "max_block": max_block, "limit": 1 }))?;
         let Some(vote) = answer.get("votes").and_then(Value::as_array).and_then(|v| v.first()) else {
             return Ok(None);
         };
@@ -565,10 +554,8 @@ impl<'a> Api<'a> {
 
     /// The height of the block that holds the transaction `id`, if the indexer has it.
     pub fn find_transaction(&self, id: &str) -> Result<Option<u64>> {
-        let answer = self.call(
-            "/search/transactions",
-            json!({ "transaction_identifier": { "hash": id }, "limit": 1 }),
-        )?;
+        let answer =
+            self.call("/search/transactions", json!({ "transaction_identifier": { "hash": id }, "limit": 1 }))?;
         let found = answer.get("transactions").and_then(Value::as_array).and_then(|t| t.first());
         match found {
             Some(entry) => Ok(Some(number(entry.pointer("/block_identifier/index"), "block index")?)),
@@ -590,10 +577,8 @@ impl<'a> Api<'a> {
         if transactions.len() > SUBMIT_LIMIT {
             return err(format!("a submission holds at most {SUBMIT_LIMIT} transactions"));
         }
-        let entries: Vec<Value> = transactions
-            .iter()
-            .map(|bytes| json!({ "signed_transaction": hex::encode(bytes) }))
-            .collect();
+        let entries: Vec<Value> =
+            transactions.iter().map(|bytes| json!({ "signed_transaction": hex::encode(bytes) })).collect();
         let mut request = json!({ "transactions": entries });
         if let Value::Object(map) = &mut request {
             map.insert("network_identifier".to_owned(), self.network.clone());

@@ -1,59 +1,85 @@
-# voterpay
+# Voterpay
 
-Version 2026-12-26 (0.1.0-beta.1)
+Voterpay is a companion tool that any IceRoot validator can use to pay voters their promised share. IceRoot's core network lets you publicly announce the percentage you will share with your voters, but it doesn't make the actual periodic payouts. That's the gap Voterpay fills.
 
-voterpay pays the reward share that an IceRoot validator declared to its voters. Each voter gets the exact amount that the indexer counts as owed.
+Set it up on your validator's node, or on a separate server or container. Tell it who you are, put some ROOT in the payout wallet, and your voters get paid on time from then on. Voterpay is completely open source and free to use for every IceRoot validator.
 
-**This is beta software for the public testnet. Do not use it on mainnet.** It has no independent security review and no warranty. It is a community tool. It is not made or approved by Mono Labs or IceRoot.
+> **Voterpay is in beta and runs on the public testnet. Don't use it on mainnet yet.** We want to get it ready for that, and [these are the steps left](docs/keys-and-risks.md#on-the-way-to-mainnet). It's a community tool, not made or approved by Mono Labs.
 
-## What it does
+## Install
 
-A validator promises a share with a `SHARE_DECLARE` transaction. The network stores the promise but does not pay it. The indexer measures what each voter is owed and what each voter got. voterpay reads these figures from your own indexer and pays the difference.
+Run this on the machine that will make the payouts:
 
-- It pays daily and weekly intervals.
-- It pays any number of voters. One transfer has a maximum of 256 recipients, so more voters get more transfers.
-- It pays nobody twice. It stores the signed transfers on disk before it sends them, and sends the same transfers again after a failure.
-- It pays nothing when a voter is missing from its list.
-- It pays nothing when the indexer asks for more than the declared share of the blocks that your relay confirms.
-- It warns you when the declared payout address is wrong, when the balance is low, and when a deadline is near.
-- It can fill the payout account from the validator account.
+```sh
+curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh | sudo bash
+```
 
-## Start
+The installer checks what your machine needs, installs what's missing, and then walks you through a handful of questions. Most have an answer filled in already, so you can often just press Enter. It takes a few minutes.
 
-| Page | Contents |
+You need a Linux machine with systemd (tested on Ubuntu 22.04 and 24.04), and your own IceRoot relay and indexer that this machine can reach.
+
+Rather read the script before you run it? Good habit:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh -o install.sh
+less install.sh
+sudo bash install.sh
+```
+
+At the end you get a payout address. Use it in your `SHARE_DECLARE`, put some ROOT in it, and you're done. The [quick start](docs/quick-start.md) takes you through it step by step.
+
+## What you get
+
+- Supports IceRoot's native intervals: daily and weekly
+- Supports an unlimited number of voters, and splits big payouts into several transfers for you
+- Pays everyone their exact share, including voters who joined, left or changed their balance halfway through
+- Recovers by itself, with automated retries and continuation after an interruption mid-payment
+- Keeps track of every payment, so a retry never pays anyone twice
+- Has built-in failsafes that catch indexer inconsistencies before any money moves
+- Sends you a Telegram message when a payout is done, or when something needs your attention
+- Keeps your payout wallet separate from your validator wallet, with optional automatic top-ups
+
+## Everyday use
+
+Once it's installed, just type `voterpay` on your server. These are the commands you'll use most:
+
+| Type this | To |
 |---|---|
-| [Quick start](docs/quick-start.md) | From the declaration to the first payment |
-| [Scenarios](docs/scenarios.md) | Daily, weekly, many voters, top-up, minimum amount, change of address |
-| [Configuration](docs/configuration.md) | All settings |
-| [Keys and risks](docs/keys-and-risks.md) | What to protect, and what can go wrong |
-| [Messages](docs/messages.md) | What each message means and what to do |
-| [For voters](docs/for-voters.md) | How a voter checks a payment |
+| `voterpay status` | See if everything is fine, and what to do if it isn't |
+| `voterpay plan` | See who is owed what right now, without paying anything |
+| `voterpay run` | Pay now instead of waiting for the next hourly run |
+| `voterpay address` | Look up your payout address |
+| `voterpay logs` | See what the last runs did |
+| `voterpay setup` | Change your settings, such as Telegram or automatic top-ups |
+| `voterpay update` | Get the newest version |
+| `voterpay stop` and `voterpay start` | Pause the hourly payouts and switch them back on |
 
-## Commands
+There are a few more for when a payment gets stuck. You'll rarely need them, and [the messages page](docs/messages.md) tells you when you do.
 
-| Command | Effect |
-|---|---|
-| `address` | Shows the payout address for `SHARE_DECLARE` |
-| `plan` | Shows what is owed now. It signs and sends nothing |
-| `run` | Pays what is owed, then does all checks |
-| `check` | Does all checks. It pays nothing |
-| `resign` | Signs refused transfers again, with the same nonces and payments |
-| `abandon` | Closes a batch when a part of it can never be paid |
-| `acknowledge` | Stops the alarm for closed intervals that were not paid in full |
-| `import` | Makes an encrypted key file from a 24-word phrase |
+## Update
 
-Each command prints a JSON report. The exit code is 0 (good), 1 (warning) or 2 (action necessary).
+```sh
+voterpay update
+```
 
-## How a run works
+That's it. Your wallet and settings stay exactly as they are. Voterpay never updates itself, because you should decide when software that handles your money changes.
 
-1. It checks the relay and the indexer. They must be on the correct chain and up to date.
-2. It completes the batch of an earlier run, if there is one.
-3. It reads what each voter is owed, at the last final block. The voters must add up to the totals of the indexer.
-4. It reads the validator's blocks of each interval from the relay, and calculates the declared share. If the indexer asks for more, it stops.
-5. It signs the transfers, stores them, sends them, and waits until they are final.
-6. It does all checks and writes the report.
+## Good to know
 
-## Build and test
+- [Quick start](docs/quick-start.md) takes you from nothing to your first payout.
+- [Scenarios](docs/scenarios.md) helps you choose between daily and weekly, or manual and automatic top-ups.
+- [Configuration](docs/configuration.md) lists every setting, for when you want to fine-tune.
+- [Keys and risks](docs/keys-and-risks.md) is the one to read before you trust Voterpay with real money.
+- [Messages](docs/messages.md) explains what Voterpay is telling you and what to do about it.
+- [For voters](docs/for-voters.md) is a page you can share, so your voters can check their payouts themselves.
+
+## How it works
+
+Every hour, Voterpay asks your indexer what each voter is owed. Before it pays, it checks that amount against the blocks on your own relay. If your indexer asks for more than you promised, Voterpay stops and tells you.
+
+If it all adds up, Voterpay signs the transfers, saves them to disk, sends them and waits until they're final. Because they're saved first, it can pick up where it left off after a crash or a reboot.
+
+## Build it yourself
 
 You need Rust 1.98 or later, a C compiler and CMake.
 
@@ -62,10 +88,10 @@ cargo build --release --locked
 cargo test --locked
 ```
 
-The tool is built against Heartwood Core `v0.2.2-testnet.1`. All third-party crates have the same versions as in that release.
+Voterpay is built against Heartwood Core `v0.2.2-testnet.1` and uses the same versions of all shared packages. The tests run complete payouts against a simulated relay and indexer. With `examples/devnet_pay.rs` you can also pay on a local network of real nodes.
 
-The tests do complete payment runs against a simulated relay and indexer. `examples/devnet_pay.rs` does the payment steps against real nodes on a local development network. An interval takes at least one day, so the local network test does not include the measurement of an interval.
+Found a bug or missing something? Open an issue. Please leave out keys, phrases and tokens.
 
 ## Licence
 
-AGPL-3.0-only, with the [additional terms](ADDITIONAL_TERMS.md) of Heartwood Core. See [NOTICE](NOTICE).
+AGPL-3.0-only, with the [additional terms](ADDITIONAL_TERMS.md) of Heartwood Core. The [notice](NOTICE) says which parts come from there.

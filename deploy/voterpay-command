@@ -1,0 +1,67 @@
+#!/bin/bash
+# The `voterpay` command: runs the program as its own user, with the right configuration.
+set -euo pipefail
+home=/opt/voterpay
+config=/etc/voterpay/voterpay.json
+
+usage() {
+  cat <<'T'
+Voterpay pays an IceRoot validator's voters their promised share.
+
+Everyday
+  voterpay status       Is it running, and does anything need you?
+  voterpay plan         Show who is owed what right now (sends nothing)
+  voterpay run          Pay now, instead of waiting for the hourly run
+  voterpay address      Show the payout address for your SHARE_DECLARE
+  voterpay logs         Show what the last runs did
+
+Manage
+  voterpay setup        Change the settings, or finish a first setup
+  voterpay update       Install the newest version
+  voterpay start        Switch the hourly payouts on
+  voterpay stop         Switch the hourly payouts off
+  voterpay test-telegram   Send a test message
+
+Repair (see docs/messages.md)
+  voterpay resign       Sign refused transfers again
+  voterpay abandon      Close a batch that can never be completed
+  voterpay acknowledge  Silence the alarm for a missed period that is final
+T
+}
+
+case "${1:-help}" in
+  help | -h | --help) usage; exit 0 ;;
+  version | -V | --version) exec "$home/bin/voterpay" --version ;;
+esac
+if [ "$(id -u)" -ne 0 ]; then
+  exec sudo -- "$0" "$@"
+fi
+as_user() { (cd / && runuser -u voterpay -- "$@"); }
+
+case "$1" in
+  setup) exec bash "$home/install.sh" --setup ;;
+  update)
+    shift
+    new=$(mktemp)
+    trap 'rm -f "$new"' EXIT
+    curl -fsSL "https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh" -o "$new" ||
+      { echo "Could not download the newest version. Try again later." >&2; exit 1; }
+    bash "$new" --update "$@"
+    ;;
+  start) systemctl enable --now voterpay.timer && echo "Hourly payouts are on." ;;
+  stop) systemctl disable --now voterpay.timer && echo "Hourly payouts are off." ;;
+  logs) shift; exec journalctl -u voterpay --no-pager -o cat -n "${1:-60}" ;;
+  test-telegram)
+    [ -e /etc/voterpay/telegram.env ] || { echo "Telegram is off. Switch it on with: voterpay setup" >&2; exit 1; }
+    as_user "$home/bin/voterpay-notify" test && echo "Sent."
+    ;;
+  status)
+    if systemctl is-active --quiet voterpay.timer; then
+      echo "Hourly payouts: on"
+    else
+      echo "Hourly payouts: OFF (switch on with: voterpay start)"
+    fi
+    as_user "$home/bin/voterpay" --config "$config" check
+    ;;
+  *) as_user "$home/bin/voterpay" --config "$config" "$@" ;;
+esac

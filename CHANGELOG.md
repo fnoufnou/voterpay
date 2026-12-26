@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0-beta.2 (2026-12-26)
+
+Much easier to install and use.
+
+- One command installs Voterpay, checks what your machine needs and helps you set it up.
+- You can type `voterpay` anywhere on your server, for example `voterpay status` or `voterpay update`.
+- The installer makes a payout wallet for you, or uses one you already have.
+- Telegram messages now also tell you when a payout is done.
+- When one voter can't be found, everyone else still gets paid.
+- When the network fee goes up during a payout, the next run repairs it.
+- Reports are readable text on your screen. Scripts still get JSON.
+- The guides are rewritten.
+
 ## 0.1.0-beta.1 (2026-12-26)
 
 First beta version, for the public testnet.

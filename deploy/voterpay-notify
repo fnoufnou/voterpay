@@ -1,0 +1,53 @@
+#!/bin/sh
+# Sends the outcome of a run to Telegram. systemd starts it after every run (ExecStopPost).
+#
+# /etc/voterpay/telegram.env holds TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID, and optionally
+# NOTIFY_PAID=no to leave out the messages about successful payouts. Without that file nothing is
+# sent. A problem is sent once, and again when it changes or comes back.
+# To use another channel, replace the function `send`.
+set -eu
+env_file=${VOTERPAY_TELEGRAM_ENV:-/etc/voterpay/telegram.env}
+config=${VOTERPAY_CONFIG:-/etc/voterpay/voterpay.json}
+[ -r "$env_file" ] || exit 0
+. "$env_file"
+state=$(jq -r .state_dir "$config")
+name=$(jq -r .validator "$config")
+report=$state/last-run.json
+seen=$state/last-alert.sha256
+
+send() {
+  # The address with the token goes in through a file descriptor, not through the process list.
+  printf 'url = "https://api.telegram.org/bot%s/sendMessage"\n' "$TELEGRAM_BOT_TOKEN" |
+    curl -fsS -m 20 -K - --data-urlencode "chat_id=$TELEGRAM_CHAT_ID" --data-urlencode "text=$1" >/dev/null
+}
+
+if [ "${1:-}" = test ]; then
+  send "Voterpay for $name: notifications work."
+  exit 0
+fi
+
+case "${EXIT_STATUS:-0}" in
+  0 | 1 | 2) ;;
+  *)
+    send "Voterpay for $name stopped unexpectedly ($EXIT_STATUS). Look at: voterpay logs"
+    exit 0
+    ;;
+esac
+
+paid=$(jq -r '[.findings[] | select(.level == "ok" and (.text | test("paid and final"))) | .text] | join("\n")' "$report")
+if [ -n "$paid" ] && [ "${NOTIFY_PAID:-yes}" != no ]; then
+  send "Voterpay for $name: $paid"
+fi
+
+problems=$(jq -r '[.findings[] | select(.level != "ok") | (if .level == "critical" then "ACTION: " else "Warning: " end) + .text] | join("\n\n")' "$report")
+if [ -z "$problems" ]; then
+  rm -f "$seen"
+  exit 0
+fi
+# Amounts and minutes change from hour to hour; the same problem is one message.
+sum=$(printf '%s' "$problems" | sed 's/[0-9][0-9.]* ROOT//g; s/in [0-9]* min//g' | sha256sum | cut -d' ' -f1)
+if [ ! -r "$seen" ] || [ "$(cat "$seen")" != "$sum" ]; then
+  send "Voterpay for $name
+$problems"
+  printf '%s' "$sum" > "$seen"
+fi

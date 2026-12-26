@@ -1,34 +1,41 @@
 # Keys and risks
 
-## Keys
+Voterpay handles your money and your promise to your voters, so take five minutes for this page.
 
-- The payout key can spend only what is on the payout account. Keep a small balance there.
-- The key file is encrypted, but the passphrase is on the same machine. The encryption protects a copy of the key file. It does not protect against a person with access to the machine.
-- The validator account key is necessary only for the automatic top-up. Without it, a stolen machine costs you the payout balance only.
-- Never put the consensus key or the node key of your validator on this machine.
-- Keep the 24 words offline. Never send them to a person or put them in an issue.
+## Where to install it
 
-## What voterpay protects against
+Voterpay runs fine on your validator's node. A separate server or container is safer though: if someone breaks into one machine, they don't get the other.
 
-- A crash at any time: the signed transfers are on disk before they are sent.
-- A voter that is missing from the list: nothing is paid.
-- An indexer that asks for too much, or that forgets earlier payments: the relay's blocks and the payment record set the maximum.
-- An indexer that shows different terms from the relay, when the current terms were already in force.
+Wherever you put it, Voterpay never needs the consensus key or node key of your validator. Don't give it those.
 
-## What it does not protect against
+## Keeping your keys safe
 
-- **A dishonest indexer that divides the correct total incorrectly.** voterpay checks the total of each interval, not the weight of each voter. Use your own indexer.
-- **A dishonest relay.** The relay supplies the blocks for the check. Use your own relay.
-- **Use of the payout key by another program.** This can block a batch. Use the key for voterpay only.
-- **Loss of the state directory.** After a loss, voterpay reads all figures from the indexer again. Before you start it, make sure that no transfer from the payout account is waiting. Wait for 120 blocks if you are not sure.
-- **A late payment.** After the window closes, a shortfall is final and stays visible. A later payment does not repair it.
+- Keep only a few payouts' worth of ROOT in the payout wallet. That's the most you can lose if the machine is hacked and automatic top-up is off.
+- Think twice about automatic top-up. It's convenient, but it puts the key of your validator wallet on this machine, and with it everything in that wallet.
+- Your key files are encrypted, but the passphrase is on the same machine. That protects a copy that ends up somewhere else. It doesn't stop someone who has full access to the machine.
+- Keep your 24 words on paper, away from any computer. Nobody who helps you will ever need them, so never share them or put them in an issue.
+- Use the payout wallet for Voterpay only. Sending something else from it can block a payout.
 
-## Before mainnet
+## What Voterpay catches for you
 
-At a minimum, these items are open:
+- After a crash or reboot, it continues with the same transfers. Nobody is paid twice.
+- If your indexer asks for more than you promised, or forgets what you already paid, no money moves until you've had a look.
+- If one voter can't be found, everyone else still gets paid and you hear about the rest.
+- If you announced the wrong payout address, you find out before the first payout is due.
 
-- A second person must review the code.
-- You must decide again if the validator account key can be on this machine.
-- The tool must be built and tested against the mainnet release.
+## What it can't catch
 
-To our knowledge, the IceRoot team plans an official payout tool. When it is available, compare it with this tool first.
+- **An indexer that divides the money wrongly.** Voterpay checks the total, but not each voter's part. Use your own indexer.
+- **A relay that lies about blocks.** The check on the total depends on it, so use your own relay too.
+- **Losing Voterpay's memory.** If `/var/lib/voterpay` is gone, Voterpay asks the indexer again who has been paid. Wait at least 120 blocks before you start it, so that nothing is still on its way.
+- **Paying too late.** Once the time for an interval is up, a missed payout can't be repaired and stays visible to everyone.
+
+## On the way to mainnet
+
+Voterpay is a beta without an independent security review, and it comes without warranty. Before we'd recommend it for mainnet:
+
+- several validators should have used it on the testnet for a while
+- someone other than the maker should have reviewed the code
+- it should be built and tested against the mainnet release
+
+To our knowledge, the IceRoot team is planning its own payout tool. Once that's out, compare the two and use what suits you best.

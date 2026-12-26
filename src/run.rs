@@ -85,6 +85,39 @@ impl Report {
         self.findings.iter().map(|(l, _)| *l).max().unwrap_or(Level::Ok)
     }
 
+    /// The report for a person at a terminal.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        for (level, text) in &self.findings {
+            let mark = match level {
+                Level::Ok => "OK      ",
+                Level::Warn => "WARNING ",
+                Level::Critical => "ACTION  ",
+            };
+            out.push_str(&format!("{mark}{text}\n"));
+        }
+        let amount =
+            |key: &str| self.facts.get(key).and_then(Value::as_str).and_then(|v| v.parse::<u128>().ok()).map(root);
+        let text = |key: &str| self.facts.get(key).and_then(Value::as_str).map(str::to_owned);
+        let lines = [
+            ("Wallet address", text("address")),
+            ("Payout address", text("payout_address")),
+            ("Owed now", text("owed_total")),
+            ("Voters to pay", self.facts.get("payments").and_then(Value::as_array).map(|p| p.len().to_string())),
+            ("Payout balance", amount("payout_balance")),
+            ("Top-up balance", amount("top_up_balance")),
+        ];
+        for (name, value) in lines {
+            if let Some(value) = value {
+                out.push_str(&format!("{name}: {value}\n"));
+            }
+        }
+        if self.level() == Level::Ok && self.findings.is_empty() {
+            out.push_str("Everything is in order.\n");
+        }
+        out
+    }
+
     /// The report as JSON.
     pub fn to_json(&self) -> Value {
         let level = match self.level() {
@@ -103,10 +136,7 @@ impl Report {
 
 /// Milliseconds since 1970.
 pub fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)).unwrap_or(0)
 }
 
 /// ROOT with 18 decimals, for people.
@@ -245,7 +275,11 @@ impl Context<'_> {
         if let Some(most) = self.config.max_batch
             && owed.total() > most
         {
-            return err(format!("the batch pays {}, above max_batch ({}); nothing is paid", root(owed.total()), root(most)));
+            return err(format!(
+                "the batch pays {}, above max_batch ({}); nothing is paid",
+                root(owed.total()),
+                root(most)
+            ));
         }
         let Some(me) = self.relay.validators()?.into_iter().find(|v| v.name == self.config.validator) else {
             return err(format!("the relay knows no validator named {}", self.config.validator));
@@ -263,16 +297,23 @@ impl Context<'_> {
                 && (terms.share_basis_points, terms.interval_days, terms.payout_address.as_str())
                     != (interval.share_basis_points, interval.interval_days, interval.payout_address.as_str())
             {
-                return err(format!("the indexer's terms for the interval of {when} are not those of the relay; nothing is paid"));
+                return err(format!(
+                    "the indexer's terms for the interval of {when} are not those of the relay; nothing is paid"
+                ));
             }
-            let heights: BTreeSet<u64> =
-                self.indexer.produced(&self.config.validator, interval.start_ms, interval.end_ms)?.into_iter().collect();
+            let heights: BTreeSet<u64> = self
+                .indexer
+                .produced(&self.config.validator, interval.start_ms, interval.end_ms)?
+                .into_iter()
+                .collect();
             let mut pool: u128 = 0;
             for height in &heights {
                 let block = self.relay.produced_block(*height)?;
                 let inside = (interval.start_ms..interval.end_ms).contains(&block.block.timestamp_ms);
                 if block.producer != me.address || block.block.index != *height || !inside {
-                    return err(format!("the relay does not confirm that block {height} is the validator's, in the interval of {when}; nothing is paid"));
+                    return err(format!(
+                        "the relay does not confirm that block {height} is the validator's, in the interval of {when}; nothing is paid"
+                    ));
                 }
                 pool = pool.saturating_add(block.forger_payout);
             }
@@ -289,7 +330,8 @@ impl Context<'_> {
                     root(limit)
                 ));
             }
-            pools.insert(when, json!({ "blocks": heights.len(), "pool": pool.to_string(), "limit": limit.to_string() }));
+            pools
+                .insert(when, json!({ "blocks": heights.len(), "pool": pool.to_string(), "limit": limit.to_string() }));
         }
         report.fact("verified_intervals", Value::Object(pools));
         Ok(())
@@ -301,7 +343,8 @@ impl Context<'_> {
         // The indexer's tip is read first: a transaction included after this look then makes the
         // relay's tip the higher one, and its nonce is not taken for a foreign one's.
         let indexed = self.indexer.status()?;
-        let final_height = indexed.finalized_height.unwrap_or_else(|| indexed.tip.index.saturating_sub(self.config.confirmations));
+        let final_height =
+            indexed.finalized_height.unwrap_or_else(|| indexed.tip.index.saturating_sub(self.config.confirmations));
         for entry in &mut pending.entries {
             entry.included_at = self.indexer.find_transaction(&entry.id)?;
             if entry.included_at.is_none() {
@@ -324,7 +367,9 @@ impl Context<'_> {
                 None if account.nonce < entry.nonce => Standing::Open,
                 None if !level => Standing::Unclear,
                 None => match self.indexer.transaction_with_nonce(key_address, entry.nonce)? {
-                    Some((id, height)) if height <= final_height && id != entry.id && !entry.former.contains(&id) => Standing::Dead(id),
+                    Some((id, height)) if height <= final_height && id != entry.id && !entry.former.contains(&id) => {
+                        Standing::Dead(id)
+                    }
                     _ => Standing::Unclear,
                 },
             });
@@ -366,10 +411,14 @@ impl Context<'_> {
                 );
             }
         }
-        let open: Vec<&Entry> = pending.entries.iter().zip(&standings).filter(|(_, s)| **s == Standing::Open).map(|(e, _)| e).collect();
+        let open: Vec<&Entry> =
+            pending.entries.iter().zip(&standings).filter(|(_, s)| **s == Standing::Open).map(|(e, _)| e).collect();
         self.submit_batch(&open, report)?;
         let waiting = standings.iter().filter(|s| **s != Standing::Paid).count();
-        report.add_once(Level::Ok, format!("batch in flight: {waiting} of {} transactions not yet in a final block", pending.entries.len()));
+        report.add_once(
+            Level::Ok,
+            format!("batch in flight: {waiting} of {} transactions not yet in a final block", pending.entries.len()),
+        );
         Ok(false)
     }
 
@@ -378,11 +427,14 @@ impl Context<'_> {
     fn submit_batch(&self, entries: &[&Entry], report: &mut Report) -> Result<()> {
         for (nonce, code) in self.submit(entries)? {
             let advice = if code == "fee_too_low" {
-                "run `resign` to sign it again at the present fee"
+                "the next run signs it again at the present fee. If the refusal stays, update Voterpay"
             } else {
                 "the next run submits it again; if the refusal stays, run `resign`"
             };
-            report.add_once(Level::Critical, format!("the relay refused the transfer with nonce {nonce}: {code}. The batch is kept: {advice}"));
+            report.add_once(
+                Level::Critical,
+                format!("the relay refused the transfer with nonce {nonce}: {code}. The batch is kept: {advice}"),
+            );
         }
         Ok(())
     }
@@ -418,11 +470,12 @@ impl Context<'_> {
     /// outputs, at the present rules and fee: for a batch the relay refuses for good, such as
     /// after a rise of the fee floor. Of all signings of one payment at most one can be included,
     /// because they share the nonce, and the run looks for each of them.
-    pub fn resign(&self, journal: &Journal, key: &PayoutKey, report: &mut Report) -> Result<()> {
+    /// Returns whether anything was signed again.
+    pub fn resign(&self, journal: &Journal, key: &PayoutKey, report: &mut Report) -> Result<bool> {
         let our = key.address.to_text(self.chain.hrp());
         let Some(mut pending) = journal.pending()? else {
             report.add(Level::Ok, "no batch is in flight");
-            return Ok(());
+            return Ok(false);
         };
         let (standings, _) = self.standings(&mut pending, &our)?;
         let height = self.next_height()?;
@@ -445,12 +498,15 @@ impl Context<'_> {
         }
         journal.save_pending(&pending)?;
         if changed.is_empty() {
-            report.add(Level::Ok, "no transaction of the batch needs a new signature: each is in the pool or a block, or would be the same");
-            return Ok(());
+            report
+                .add(Level::Ok, "no transaction of the batch needs a new signature: each is in the pool or a block, or would be the same");
+            return Ok(false);
         }
         report.add(Level::Ok, format!("signed again with nonce(s) {changed:?}; the next run follows the batch"));
-        let open: Vec<&Entry> = pending.entries.iter().zip(&standings).filter(|(_, s)| **s == Standing::Open).map(|(e, _)| e).collect();
-        self.submit_batch(&open, report)
+        let open: Vec<&Entry> =
+            pending.entries.iter().zip(&standings).filter(|(_, s)| **s == Standing::Open).map(|(e, _)| e).collect();
+        self.submit_batch(&open, report)?;
+        Ok(true)
     }
 
     /// Close a batch of which a part can never be included. Refused while any transaction of it
@@ -465,7 +521,10 @@ impl Context<'_> {
             match standing {
                 Standing::Paid | Standing::Dead(_) => {}
                 Standing::Included | Standing::Unclear => {
-                    return err(format!("the transfer with nonce {} is not in a final block yet; try again later. Nothing is abandoned", entry.nonce));
+                    return err(format!(
+                        "the transfer with nonce {} is not in a final block yet; try again later. Nothing is abandoned",
+                        entry.nonce
+                    ));
                 }
                 Standing::Open => {
                     return err(format!(
@@ -488,7 +547,14 @@ impl Context<'_> {
         let short: BTreeMap<u64, u128> = self.indexer.closed_short(&self.config.validator, at)?.into_iter().collect();
         journal.accept_shortfalls(&short)?;
         for (start, amount) in &short {
-            report.add(Level::Ok, format!("the shortfall of {} for the interval of {} is acknowledged; it stays visible to voters", root(*amount), utc(*start)));
+            report.add(
+                Level::Ok,
+                format!(
+                    "the shortfall of {} for the interval of {} is acknowledged; it stays visible to voters",
+                    root(*amount),
+                    utc(*start)
+                ),
+            );
         }
         if short.is_empty() {
             report.add(Level::Ok, "no closed interval of the last 30 days shows a shortfall");
@@ -503,6 +569,7 @@ impl Context<'_> {
         report.fact("payout_address", json!(our));
         let at = self.health(report)?;
         if !self.settle_pending(journal, &our, report)? {
+            self.resign_if_too_cheap(journal, key, report)?;
             return self.check(&our, &at, None, report);
         }
         // The batch just finished may be in blocks above `at`: read again.
@@ -524,13 +591,29 @@ impl Context<'_> {
         self.check(&our, &at, Some(&owed), report)
     }
 
+    /// After a rise of the fee floor the relay refuses the batch for good, and nothing but a new
+    /// signature helps: do that at once.
+    fn resign_if_too_cheap(&self, journal: &Journal, key: &PayoutKey, report: &mut Report) -> Result<()> {
+        let (refused, other): (Vec<_>, Vec<_>) = std::mem::take(&mut report.findings)
+            .into_iter()
+            .partition(|(level, text)| *level == Level::Critical && text.contains(": fee_too_low."));
+        report.findings = other;
+        if !refused.is_empty() && !self.resign(journal, key, report)? {
+            report.findings.extend(refused);
+        }
+        Ok(())
+    }
+
     fn next_height(&self) -> Result<u32> {
-        u32::try_from(self.relay.status()?.tip.index.saturating_add(1)).map_err(|_| Error("the height is too large".to_owned()))
+        u32::try_from(self.relay.status()?.tip.index.saturating_add(1))
+            .map_err(|_| Error("the height is too large".to_owned()))
     }
 
     fn sign(&self, key: &PayoutKey, height: u32, nonce: u64, outputs: &[(String, u128)]) -> Result<Signed> {
-        let outputs =
-            outputs.iter().map(|(address, amount)| Ok((self.chain.address(address)?, *amount))).collect::<Result<Vec<_>>>()?;
+        let outputs = outputs
+            .iter()
+            .map(|(address, amount)| Ok((self.chain.address(address)?, *amount)))
+            .collect::<Result<Vec<_>>>()?;
         signed_transfer(self.chain, height, key, nonce, &outputs, &self.config.memo, self.config.fee_percent)
     }
 
@@ -615,18 +698,31 @@ impl Context<'_> {
     /// `payout`. Nothing is paid in this run: the next run finds the balance and pays. A top-up
     /// still in the relay's pool is waited for, so that a slow inclusion never sends a second one.
     fn top_up(&self, payout: &Address, short: u128, height: u32, report: &mut Report) -> Result<()> {
-        let (Some(key_file), Some(passphrase_file)) = (&self.config.top_up_key_file, &self.config.top_up_passphrase_file) else {
+        let (Some(key_file), Some(passphrase_file)) =
+            (&self.config.top_up_key_file, &self.config.top_up_passphrase_file)
+        else {
             return err("no top-up account is configured");
         };
         let source = PayoutKey::open(key_file, passphrase_file)?;
         let source_text = source.address.to_text(self.chain.hrp());
         let account = self.relay.account(&source_text)?;
         if account.mempool_nonce != account.nonce {
-            report.add(Level::Ok, format!("a transaction of the top-up account {source_text} is still in the pool; the next run pays"));
+            report.add(
+                Level::Ok,
+                format!("a transaction of the top-up account {source_text} is still in the pool; the next run pays"),
+            );
             return Ok(());
         }
         let amount = short.saturating_add(self.config.top_up_extra);
-        let signed = signed_transfer(self.chain, height, &source, account.nonce + 1, &[(*payout, amount)], "payout top-up", self.config.fee_percent)?;
+        let signed = signed_transfer(
+            self.chain,
+            height,
+            &source,
+            account.nonce + 1,
+            &[(*payout, amount)],
+            "payout top-up",
+            self.config.fee_percent,
+        )?;
         if account.balance < amount.saturating_add(signed.fee) {
             return err(format!(
                 "the top-up account {source_text} holds {}, the top-up needs {} and {} in fees",
@@ -635,12 +731,23 @@ impl Context<'_> {
                 root(signed.fee)
             ));
         }
-        let entry = Entry { id: signed.id.clone(), nonce: signed.nonce, fee: signed.fee, hex: hex::encode(&signed.bytes), outputs: Vec::new(), included_at: None, former: Vec::new() };
+        let entry = Entry {
+            id: signed.id.clone(),
+            nonce: signed.nonce,
+            fee: signed.fee,
+            hex: hex::encode(&signed.bytes),
+            outputs: Vec::new(),
+            included_at: None,
+            former: Vec::new(),
+        };
         if let Some((_, code)) = self.submit(&[&entry])?.first() {
             return err(format!("the relay refused the top-up from {source_text}: {code}"));
         }
         report.fact("top_up", json!({ "from": source_text, "amount": amount.to_string(), "fee": signed.fee.to_string(), "id": signed.id }));
-        report.add(Level::Ok, format!("topped the payout account up with {} from {source_text}; the next run pays", root(amount)));
+        report.add(
+            Level::Ok,
+            format!("topped the payout account up with {} from {source_text}; the next run pays", root(amount)),
+        );
         Ok(())
     }
 
@@ -652,11 +759,18 @@ impl Context<'_> {
             .closed_short(&self.config.validator, at)?
             .into_iter()
             .partition(|(start, amount)| accepted.get(start).is_some_and(|a| amount <= a));
-        report.fact("acknowledged_shortfalls_30d", json!(known.iter().map(|(s, v)| json!([utc(*s), v.to_string()])).collect::<Vec<_>>()));
+        report.fact(
+            "acknowledged_shortfalls_30d",
+            json!(known.iter().map(|(s, v)| json!([utc(*s), v.to_string()])).collect::<Vec<_>>()),
+        );
         for (start, amount) in new {
             report.add(
                 Level::Critical,
-                format!("the closed interval of {} was not paid in full: {} is missing, and that is final. `acknowledge` silences this", utc(start), root(amount)),
+                format!(
+                    "the closed interval of {} was not paid in full: {} is missing, and that is final. `acknowledge` silences this",
+                    utc(start),
+                    root(amount)
+                ),
             );
         }
         self.check_terms(our, report)?;
@@ -682,24 +796,55 @@ impl Context<'_> {
             } else if interval.shortfall() > 0 && short_of_time {
                 report.add(
                     Level::Critical,
-                    format!("{} is still owed for the interval of {} and its window ends in {} min", root(interval.shortfall()), utc(interval.start_ms), left_ms / 60_000),
+                    format!(
+                        "{} is still owed for the interval of {} and its window ends in {} min",
+                        root(interval.shortfall()),
+                        utc(interval.start_ms),
+                        left_ms / 60_000
+                    ),
                 );
             }
         }
         if let Some(owed) = owed {
+            for (start, amount) in &owed.missing {
+                report.add(
+                    Level::Critical,
+                    format!(
+                        "the interval of {} owes {} to voters that the indexer's list of votes does not show. All other voters are paid. \
+                         Check the indexer: the missing voters are paid as soon as it shows them",
+                        utc(*start),
+                        root(*amount)
+                    ),
+                );
+            }
             for (voter, amount) in &owed.unpayable {
-                report.add(Level::Warn, format!("the payout address {voter} votes for the validator: its share of {} can never be credited", root(*amount)));
+                report.add(
+                    Level::Warn,
+                    format!(
+                        "the payout address {voter} votes for the validator: its share of {} can never be credited",
+                        root(*amount)
+                    ),
+                );
             }
             if !owed.below_minimum.is_empty() {
                 let sum: u128 = owed.below_minimum.iter().map(|(_, v)| *v).sum();
-                report.add(Level::Ok, format!("{} voters owed {} in total are under min_payout and are not paid now", owed.below_minimum.len(), root(sum)));
+                report.add(
+                    Level::Ok,
+                    format!(
+                        "{} voters owed {} in total are under min_payout and are not paid now",
+                        owed.below_minimum.len(),
+                        root(sum)
+                    ),
+                );
             }
         }
         // The runway: the balance against the largest recent interval of these terms.
         let largest = intervals.iter().filter(|i| i.payout_address == our).map(|i| i.owed).max().unwrap_or(0);
         let mut balance = self.relay.account(our)?.balance;
         report.fact("payout_balance", json!(balance.to_string()));
-        if let (Some(key_file), Some(passphrase_file)) = (&self.config.top_up_key_file, &self.config.top_up_passphrase_file) {
+        if let (Some(key_file), Some(passphrase_file)) =
+            (&self.config.top_up_key_file, &self.config.top_up_passphrase_file)
+        {
             let source = PayoutKey::open(key_file, passphrase_file)?.address.to_text(self.chain.hrp());
             let source_balance = self.relay.account(&source)?.balance;
             report.fact("top_up_balance", json!(source_balance.to_string()));
@@ -708,7 +853,12 @@ impl Context<'_> {
         if largest > 0 && balance < largest.saturating_mul(u128::from(self.config.runway_intervals)) {
             report.add(
                 Level::Warn,
-                format!("the payout account holds {}, less than {} intervals of up to {}; top it up", root(balance), self.config.runway_intervals, root(largest)),
+                format!(
+                    "the payout account holds {}, less than {} intervals of up to {}; top it up",
+                    root(balance),
+                    self.config.runway_intervals,
+                    root(largest)
+                ),
             );
         }
         Ok(())
@@ -718,7 +868,12 @@ impl Context<'_> {
     fn check_terms(&self, our: &str, report: &mut Report) -> Result<()> {
         let declared = self.indexer.terms(&self.config.validator)?;
         if declared.is_empty() {
-            report.add(Level::Warn, format!("the validator has not declared a reward share yet: send SHARE_DECLARE with payout address {our}"));
+            report.add(
+                Level::Warn,
+                format!(
+                    "the validator has not declared a reward share yet: send SHARE_DECLARE with payout address {our}"
+                ),
+            );
             return Ok(());
         }
         for wrong in plan::wrong_addresses(our, &declared, now_ms()) {

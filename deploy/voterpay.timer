@@ -1,5 +1,5 @@
 [Unit]
-Description=Run the IceRoot reward-share payout every hour
+Description=Voterpay: look every hour whether voters are owed
 
 [Timer]
 OnCalendar=*-*-* *:07:00

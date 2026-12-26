@@ -1,8 +1,8 @@
-# For voters: check your payment
+# For voters: check your payout
 
-You do not have to trust the validator. The network's indexer measures all payments, and all can read it.
+You don't have to take your validator's word for it. IceRoot's indexer keeps track of every payout, and anyone can look it up.
 
-Fill in the validator's name and your address:
+Fill in the name of the validator and your own address:
 
 ```sh
 curl -s https://api-testnet.iceroot.com/indexer/api/validator/sharing \
@@ -11,15 +11,19 @@ curl -s https://api-testnet.iceroot.com/indexer/api/validator/sharing \
        "validator_identifier":{"name":"VALIDATOR"},"voter":"YOUR_ADDRESS","limit":7}'
 ```
 
-Each item in `intervals` is one day or one week:
+You get a list of `intervals`, one for each day or week. This is what to look for:
 
-- `voter.expected` is what the validator owed you.
+- `voter.expected` is what you should get.
 - `voter.credited` is what you got in time.
-- `state` is `settling` while the validator can still pay, and `closed` after that.
-- `shortfall` is the amount that the validator did not pay to all voters together.
+- `state` says `settling` while the validator can still pay, and `closed` when time is up.
+- `shortfall` is what the validator still owed all voters together.
 
-Divide an amount by 10^18 to get ROOT.
+The amounts have 18 extra digits, so divide by 10^18 to get ROOT.
 
-A payment for a daily interval normally comes some hours after the interval ends. The validator has one full interval to pay.
+## When do I get paid?
 
-A declared share is a promise. The network does not force the validator to pay it. Look at the closed intervals of a validator before you vote.
+Usually a few hours after the day or week ends. The validator has one more interval to pay, so don't worry if a daily payout takes until the next day.
+
+## Is my share guaranteed?
+
+No. A validator promises a share, but the network doesn't force anyone to pay it. Look at a validator's closed intervals before you vote. They show whether earlier promises were kept.

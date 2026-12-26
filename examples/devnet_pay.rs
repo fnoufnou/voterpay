@@ -81,8 +81,16 @@ fn main() {
     // 1. The verification over the blocks so far.
     let start_ms = ctx.indexer.block(2).expect("block 2").timestamp_ms;
     let mut interval = Interval {
-        start_ms, epoch_ms: start_ms, end_ms: at.timestamp_ms, state: State::Settling, payout_address: our.clone(),
-        share_basis_points: 10_000, interval_days: 1, owed: 0, expected: 0, credited: 0,
+        start_ms,
+        epoch_ms: start_ms,
+        end_ms: at.timestamp_ms,
+        state: State::Settling,
+        payout_address: our.clone(),
+        share_basis_points: 10_000,
+        interval_days: 1,
+        owed: 0,
+        expected: 0,
+        credited: 0,
     };
     let heights = ctx.indexer.produced(&normal.validator, start_ms, at.timestamp_ms).expect("blocks");
     let pool: u128 = heights.iter().map(|h| ctx.relay.produced_block(*h).expect("block").forger_payout).sum();
@@ -105,8 +113,12 @@ fn main() {
     let half = owed(2, 300);
     let nonce = ctx.relay.account(&our).expect("account").nonce;
     let height = u32::try_from(ctx.relay.status().expect("status").tip.index + 1).expect("height");
-    let outputs = |part: &[(String, u128)]| part.iter().map(|(a, v)| (chain.address(a).expect("address"), *v)).collect::<Vec<_>>();
-    let sign = |n: u64, part: &[(String, u128)]| signed_transfer(&chain, height, &key, n, &outputs(part), "", 100).expect("sign");
+    let outputs = |part: &[(String, u128)]| {
+        part.iter().map(|(a, v)| (chain.address(a).expect("address"), *v)).collect::<Vec<_>>()
+    };
+    let sign = |n: u64, part: &[(String, u128)]| {
+        signed_transfer(&chain, height, &key, n, &outputs(part), "", 100).expect("sign")
+    };
     let record = |signed: Vec<(voterpay::chain::Signed, Vec<(String, u128)>)>| {
         journal
             .save_pending(&voterpay::journal::Pending {
@@ -117,7 +129,13 @@ fn main() {
                 entries: signed
                     .into_iter()
                     .map(|(s, outputs)| voterpay::journal::Entry {
-                        id: s.id, nonce: s.nonce, fee: s.fee, hex: hex::encode(&s.bytes), outputs, included_at: None, former: vec![],
+                        id: s.id,
+                        nonce: s.nonce,
+                        fee: s.fee,
+                        hex: hex::encode(&s.bytes),
+                        outputs,
+                        included_at: None,
+                        former: vec![],
                     })
                     .collect(),
             })

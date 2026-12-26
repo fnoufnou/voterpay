@@ -55,8 +55,7 @@ impl Interval {
 
     /// The end of the receipt window, in milliseconds: one interval after the interval's end.
     pub fn window_end_ms(&self) -> u64 {
-        self.end_ms
-            .saturating_add(self.end_ms.saturating_sub(self.start_ms))
+        self.end_ms.saturating_add(self.end_ms.saturating_sub(self.start_ms))
     }
 }
 
@@ -94,6 +93,9 @@ pub struct Owed {
     /// A shortfall of the payout address itself, which no payment can settle (an output to the
     /// payout address is not a payment, section 6.5).
     pub unpayable: Vec<(String, u128)>,
+    /// For each interval (by its start) in which a voter was not found: what is owed to voters
+    /// that are not in `payments`.
+    pub missing: Vec<(u64, u128)>,
     /// What the payments carry for each interval (by its start).
     pub paid_by_interval: BTreeMap<u64, u128>,
     /// What is left unpaid for each interval: `below_minimum` and `unpayable`.
@@ -111,8 +113,7 @@ impl Owed {
 /// a shortfall, and the settling intervals of other payout addresses.
 pub fn open_intervals(our_address: &str, intervals: &[Interval]) -> (Vec<Interval>, Vec<Interval>) {
     let settling = intervals.iter().filter(|i| i.state == State::Settling);
-    let (ours, foreign): (Vec<&Interval>, Vec<&Interval>) =
-        settling.partition(|i| i.payout_address == our_address);
+    let (ours, foreign): (Vec<&Interval>, Vec<&Interval>) = settling.partition(|i| i.payout_address == our_address);
     let ours = ours.into_iter().filter(|i| i.shortfall() > 0).cloned().collect();
     (ours, foreign.into_iter().cloned().collect())
 }
@@ -120,9 +121,11 @@ pub fn open_intervals(our_address: &str, intervals: &[Interval]) -> (Vec<Interva
 /// What each voter is owed for `intervals`, from the voters' `lines`.
 ///
 /// The check that makes the payout complete: for every interval, the voters' expected shares
-/// must add up to the interval's `expected`, and their credits to its `credited`. A voter that the
-/// enumeration missed makes the sums short, and the run stops instead of paying some voters and
-/// silently leaving one out.
+/// must add up to the interval's `expected`, and their credits to its `credited`. When they add up
+/// to less, the enumeration missed a voter: the voters found are paid what they are owed (their own
+/// lines do not depend on the missing one), and the gap is reported in [`Owed::missing`], so that
+/// nobody is left out silently. Anything else is a contradiction in the indexer's answers, and
+/// nothing is paid.
 pub fn owed(
     our_address: &str,
     intervals: &[Interval],
@@ -131,6 +134,7 @@ pub fn owed(
     min_payout: u128,
 ) -> Result<Owed> {
     let mut per_voter: BTreeMap<String, Vec<(u64, u128)>> = BTreeMap::new();
+    let mut missing = Vec::new();
     for interval in intervals {
         let of_interval = lines.iter().filter(|line| line.start_ms == interval.start_ms);
         let mut expected: u128 = 0;
@@ -142,20 +146,22 @@ pub fn owed(
                 per_voter.entry(line.voter.clone()).or_default().push((interval.start_ms, line.shortfall()));
             }
         }
-        if expected != interval.expected || credited != interval.credited {
-            return err(format!(
-                "the voters found do not add up to the indexer's totals for the interval starting at {} ms: \
-                 expected {expected} of {}, credited {credited} of {}. A voter is missing from the \
-                 enumeration; nothing is paid",
-                interval.start_ms, interval.expected, interval.credited
-            ));
+        if expected == interval.expected && credited == interval.credited {
+            continue;
+        }
+        let gap = (interval.expected.checked_sub(expected), interval.credited.checked_sub(credited));
+        match gap {
+            (Some(due), Some(paid)) if due > 0 && paid <= due => missing.push((interval.start_ms, due - paid)),
+            _ => {
+                return err(format!(
+                    "the voters' figures contradict the indexer's totals for the interval starting at {} ms: \
+                     expected {expected} of {}, credited {credited} of {}. Nothing is paid",
+                    interval.start_ms, interval.expected, interval.credited
+                ));
+            }
         }
     }
-    let mut owed = Owed {
-        intervals: intervals.to_vec(),
-        foreign: foreign.to_vec(),
-        ..Owed::default()
-    };
+    let mut owed = Owed { intervals: intervals.to_vec(), foreign: foreign.to_vec(), missing, ..Owed::default() };
     for (voter, parts) in per_voter {
         let amount = parts.iter().fold(0u128, |sum, (_, part)| sum.saturating_add(*part));
         let paid = voter != our_address && amount >= min_payout.max(1);
@@ -229,13 +235,19 @@ pub fn wrong_addresses(our_address: &str, declarations: &[Terms], now_ms: u64) -
     let mut out: Vec<WrongAddress> = Vec::new();
     for (n, from) in starts.iter().enumerate() {
         let until = starts.get(n + 1).copied();
-        let Some(terms) = declarations.iter().rev().find(|d| d.effective_from_ms <= *from) else { continue };
+        let Some(terms) = declarations.iter().rev().find(|d| d.effective_from_ms <= *from) else {
+            continue;
+        };
         if terms.payout_address == our_address || until.is_some_and(|until| until <= now_ms) {
             continue;
         }
         match out.last_mut() {
-            Some(last) if last.until_ms == Some(*from) && last.payout_address == terms.payout_address => last.until_ms = until,
-            _ => out.push(WrongAddress { payout_address: terms.payout_address.clone(), from_ms: *from, until_ms: until }),
+            Some(last) if last.until_ms == Some(*from) && last.payout_address == terms.payout_address => {
+                last.until_ms = until
+            }
+            _ => {
+                out.push(WrongAddress { payout_address: terms.payout_address.clone(), from_ms: *from, until_ms: until })
+            }
         }
     }
     out
@@ -290,10 +302,7 @@ mod tests {
             line("tice1z", 1_000, 7_049 * milli, 0),
         ];
         let owed = owed(P, &[k], &[], &lines, 0).unwrap();
-        assert_eq!(
-            owed.payments,
-            vec![("tice1y".to_owned(), 197 * milli), ("tice1z".to_owned(), 7_049 * milli)]
-        );
+        assert_eq!(owed.payments, vec![("tice1y".to_owned(), 197 * milli), ("tice1z".to_owned(), 7_049 * milli)]);
         assert_eq!(owed.total(), 7_246 * milli); // the example's shortfall_k
     }
 
@@ -312,21 +321,21 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_voter_stops_the_run() {
+    fn a_missing_voter_is_reported_and_a_contradiction_stops_the_run() {
         let k = interval(1_000, State::Settling, P, 300, 0);
-        let lines = [line("tice1x", 1_000, 200, 0)];
-        let refused = owed(P, &[k], &[], &lines, 0).unwrap_err();
-        assert!(refused.0.contains("missing"), "{refused}");
+        let found = owed(P, std::slice::from_ref(&k), &[], &[line("tice1x", 1_000, 200, 0)], 0).unwrap();
+        assert_eq!(found.payments, vec![("tice1x".to_owned(), 200)]);
+        assert_eq!(found.missing, vec![(1_000, 100)]);
+        // More than the total, or credits that nobody has, cannot be a missing voter.
+        assert!(owed(P, &[k], &[], &[line("tice1x", 1_000, 301, 0)], 0).is_err());
+        let credited = interval(1_000, State::Settling, P, 300, 50);
+        assert!(owed(P, &[credited], &[], &[line("tice1x", 1_000, 300, 0)], 0).is_err());
     }
 
     #[test]
     fn dust_and_the_payout_address_are_set_apart() {
         let k = interval(1_000, State::Settling, P, 1_105, 0);
-        let lines = [
-            line("tice1x", 1_000, 1_000, 0),
-            line("tice1y", 1_000, 5, 0),
-            line(P, 1_000, 100, 0),
-        ];
+        let lines = [line("tice1x", 1_000, 1_000, 0), line("tice1y", 1_000, 5, 0), line(P, 1_000, 100, 0)];
         let owed = owed(P, &[k], &[], &lines, 10).unwrap();
         assert_eq!(owed.payments, vec![("tice1x".to_owned(), 1_000)]);
         assert_eq!(owed.below_minimum, vec![("tice1y".to_owned(), 5)]);
@@ -350,8 +359,7 @@ mod tests {
 
     #[test]
     fn more_than_256_voters_make_several_transfers() {
-        let payments: Vec<(String, u128)> =
-            (0..600).map(|n| (format!("tice1v{n:04}"), 1)).collect();
+        let payments: Vec<(String, u128)> = (0..600).map(|n| (format!("tice1v{n:04}"), 1)).collect();
         let split = batches(&payments, 256);
         assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), vec![256, 256, 88]);
         assert_eq!(batches(&payments, 1_000)[0].len(), 256);
@@ -365,7 +373,10 @@ mod tests {
         let terms = |address: &str, from: u64| Terms { payout_address: address.to_owned(), effective_from_ms: from };
         let declared = [terms("tice1validator", 1_000), terms(P, 2_000)];
         let wrong = wrong_addresses(P, &declared, 500);
-        assert_eq!(wrong, vec![WrongAddress { payout_address: "tice1validator".to_owned(), from_ms: 1_000, until_ms: Some(2_000) }]);
+        assert_eq!(
+            wrong,
+            vec![WrongAddress { payout_address: "tice1validator".to_owned(), from_ms: 1_000, until_ms: Some(2_000) }]
+        );
         assert_eq!(wrong_addresses(P, &declared, 2_000), vec![]);
         // A newest declaration with another address never ends by itself.
         assert_eq!(wrong_addresses(P, &[terms(P, 1_000), terms("tice1x", 2_000)], 9_000)[0].until_ms, None);

@@ -1,56 +1,74 @@
 # Scenarios
 
-## Daily payment
+Every validator does things a little differently. Find the situation that fits yours.
 
-Declare an interval of 1 day. The timer runs each hour, so voterpay pays in the first run after the interval ends and the block is final. You have 24 hours to repair a problem.
+## Daily payouts
 
-## Weekly payment
+Announce an interval of 1 day. Voterpay checks every hour, so your voters are paid a few hours after each day ends. If something goes wrong, you have 24 hours to fix it.
 
-Declare an interval of 7 days. You do not change voterpay. You have 7 days to repair a problem, and you pay fees one time each week.
+## Weekly payouts
 
-The first weekly payment can take more than two weeks. Weekly intervals start at fixed times that the network sets, and your declaration must be at least 24 hours old.
+Announce an interval of 7 days. Voterpay notices this by itself, so there's nothing to change. You pay fees once a week and have a full week to fix problems.
 
-## Many voters
+The first payout can take more than two weeks. Weekly intervals start at fixed moments set by the network, and your announcement must be at least 24 hours old by then.
 
-You do not change anything. voterpay makes one transfer for each 256 voters. 600 voters get three transfers: 256, 256 and 88.
+## Lots of voters
 
-Each voter is in one transfer only. If one transfer fails, the others continue. The next run sends the missing transfer again.
+Just let it run. A single transfer fits 256 voters, so Voterpay makes as many as it needs. With 600 voters that's three transfers.
 
-## Manual top-up
+If one of them fails, the others still go through, and the next run takes care of the rest.
 
-This is the safe default. You send ROOT to the payout account yourself. voterpay warns you when the balance covers fewer than `runway_intervals` intervals. If the balance is too low, it pays nobody and gives an alarm. After you top up, the next run pays.
+## Voters who come and go
+
+Your voters don't have to vote for a full interval. Someone who started halfway, stopped early or moved some ROOT gets exactly the part they earned.
+
+Very occasionally the indexer knows that money is owed, but doesn't show to whom. Voterpay then pays everyone else and tells you how much is left.
+
+## Topping up by hand
+
+This is the default and the safest option. You send ROOT to your payout wallet now and then, and Voterpay warns you when it's running low.
+
+If there isn't enough for a full payout, nobody is paid until you top up. The next hourly run then pays everyone.
 
 ## Automatic top-up
 
-voterpay can take the missing amount from the validator account. Make a second key file and fill in `top_up_key_file` and `top_up_passphrase_file`. You can set `top_up_extra` to send more than is necessary.
+Don't want to think about it? Voterpay can take what it needs from your validator wallet. Switch it on with `voterpay setup`. It tops up in one run and pays in the next.
 
-A top-up is one run, and the payment is the next run.
+The catch is that the key of your validator wallet is then on this machine too. If someone breaks in, they can take everything in that wallet. Have a look at [keys and risks](keys-and-risks.md) before you choose this.
 
-**Risk:** the key of the validator account is then on this machine. A person who gets access to the machine can take all rewards on that account. Read [Keys and risks](keys-and-risks.md) first.
+## Paying straight from your validator wallet
 
-## Payment from the validator account
-
-You can declare the validator account as the payout address. We do not recommend this. The indexer then records each voter as funded by your validator, and that is visible to all.
+It's possible, but we'd advise against it. The indexer would then show every voter as funded by your validator, for everyone to see.
 
 ## Minimum amount
 
-With `min_payout`, voterpay does not pay a voter who is owed less than this amount.
+You can skip tiny payouts with `min_payout`, but know what it does. **Skipped amounts aren't saved up for later.** Your voter simply loses them, and the indexer shows that you paid less than you promised. Voterpay won't warn you, because it's your own choice.
 
-**The amount is not saved for later.** When the window of the interval closes, the voter has lost it, and the indexer shows a shortfall for your validator. voterpay gives no alarm for this, because it is your choice. We recommend `"0"`: an extra recipient costs little.
+We'd leave it at `"0"`. An extra voter in a transfer costs next to nothing.
 
-## Change of the payout address
+## Changing your payout address
+
+Every interval must be paid from the address that applied at the time, so for a while you need both:
 
 1. Make a second configuration, with its own key file and its own `state_dir`.
-2. Put the new address in `other_payout_addresses` of the first configuration, and the old address in that of the second one.
-3. Send the new `SHARE_DECLARE`.
-4. Run both configurations until all intervals of the old address are closed.
+2. Add the new address to `other_payout_addresses` in the first configuration, and the old address in the second.
+3. Send your new `SHARE_DECLARE`.
+4. Keep both running until the last interval of the old address is paid.
 
-Each interval must be paid from the address that was in force for that interval.
+The installer sets up one configuration, so you run the second one by hand with `--config`. Not sure about this? Open an issue and we'll help.
 
-## Change or end of the share
+## Changing or ending your share
 
-Send a new `SHARE_DECLARE`. The old terms stay in force until the new terms take effect. Keep voterpay in operation until the last interval of the old terms is paid.
+Send a new `SHARE_DECLARE`. Your old promise still counts until the new one starts, so keep Voterpay running until the last old interval is paid.
 
-## A second machine
+## Moving to another machine
 
-Use one machine only. Two machines with the same key use the same nonces, and one of them then has transfers that can never be paid. To move voterpay, stop the timer on the old machine first. Then copy the key file, the passphrase file and the full `state_dir`.
+Never run Voterpay with the same payout wallet on two machines. They'd get in each other's way and payments could get stuck.
+
+To move it:
+
+1. Type `voterpay stop` on the old machine and check with `voterpay plan` that nothing is on its way.
+2. Run the installer on the new machine, choose "Use a wallet you already made for this" and enter your 24 words.
+3. Type `voterpay stop` on the new machine, copy everything in `/var/lib/voterpay` from the old one, run `sudo chown -R voterpay: /var/lib/voterpay`, and type `voterpay start`.
+
+Those last files are Voterpay's memory of who has been paid.

@@ -1,8 +1,12 @@
 # Configuration
 
-The file is JSON. The default path is `/etc/voterpay/voterpay.json`. Use `--config` for a different path. Amounts are text, in base units: 1 ROOT is `"1000000000000000000"`. An unknown setting is refused.
+You rarely need this page. `voterpay setup` asks for everything that matters and fills in the rest.
 
-| Setting | Necessary | Default | Meaning |
+Want to fine-tune? Everything lives in `/etc/voterpay/voterpay.json`. Edit it with `sudo nano /etc/voterpay/voterpay.json`, then type `voterpay status` to check that it still works. A typo in the name of a setting is refused, so you'll notice.
+
+Amounts are written in the smallest unit and between quotes: 1 ROOT is `"1000000000000000000"`.
+
+| Setting | Required | Default | Meaning |
 |---|---|---|---|
 | `validator` | yes | | The name of your validator |
 | `relay` | yes | | IP address and port of your relay's API |
@@ -27,14 +31,22 @@ The file is JSON. The default path is `/etc/voterpay/voterpay.json`. Use `--conf
 | `top_up_extra` | no | `"0"` | Extra amount in each top-up |
 | `other_payout_addresses` | no | none | Payout addresses that you pay from elsewhere |
 
-voterpay uses plain HTTP. The relay and the indexer must be on the same machine or on a private network.
+Voterpay talks to your relay and indexer over plain HTTP, so keep them on the same machine or on a private network.
 
-## Files in the state directory
+## Telegram
 
-| File | Contents |
+Your bot's details are in `/etc/voterpay/telegram.env`. You can change them with `voterpay setup` and try them with `voterpay test-telegram`.
+
+Only want to hear about problems? Set `NOTIFY_PAID=no` in that file. To switch the messages off completely, delete it.
+
+Prefer another channel? The messages go through the function `send` in [deploy/voterpay-notify](../deploy/voterpay-notify). An update puts the original back, so keep a copy of your version.
+
+## Where everything is
+
+| Place | What's there |
 |---|---|
-| `pending.json` | The signed transfers that are not final yet. Do not delete or edit it |
-| `payouts.jsonl` | The record of all payments. voterpay uses it to prevent a double payment |
-| `accepted-shortfalls.json` | Shortfalls that give no alarm |
-| `last-run.json` | The last report |
-| `lock` | Prevents two runs at the same time |
+| `/etc/voterpay` | Your settings and encrypted keys |
+| `/var/lib/voterpay` | Voterpay's memory: what is on its way and who has been paid |
+| `/opt/voterpay` | The program itself, and the compiler that builds it |
+
+Two files in `/var/lib/voterpay` matter most. `pending.json` holds the transfers that aren't final yet, and `payouts.jsonl` is the record of all payouts. Don't edit or delete them, because they prevent paying someone twice.

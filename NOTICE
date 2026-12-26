@@ -9,7 +9,7 @@ which network and software this tool works with.
 
 The function `tx_rules` in src/chain.rs is adapted from the transaction
 generator of Heartwood Core (AGPL-3.0-only). The files in
-tests/fixtures/testnet/ are copies of the public testnet definition of
+network/testnet/ are copies of the public testnet definition of
 Heartwood Core. The crates heartwood-crypto, heartwood-primitives and
 heartwood-keystore are used under Apache-2.0.
 

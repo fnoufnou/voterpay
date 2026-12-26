@@ -1,6 +1,0 @@
-[Unit]
-Description=Alert on a payout run that needs the operator
-
-[Service]
-Type=oneshot
-ExecStart=/usr/local/bin/voterpay-alert

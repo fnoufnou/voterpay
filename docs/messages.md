@@ -1,40 +1,56 @@
 # Messages
 
-Read the last report with `cat /var/lib/voterpay/last-run.json`.
+Did Voterpay send you a message, or does `voterpay status` show something you don't recognise? Look it up here.
 
-A warning has exit code 1 and systemd shows the service as failed. That does not mean that the payment failed.
+`OK` is just information. `Warning` means you should have a look when it suits you. `ACTION` means Voterpay needs you.
 
-| Message | Meaning | Action |
-|---|---|---|
-| `nothing is owed` | All voters are paid | None |
-| `batch in flight` | Transfers wait for a final block | None. The next run continues |
-| `the batch is not final yet` | The run stopped waiting | None. The next run continues |
-| `Top it up; the next run pays` | The balance is too low. Nobody is paid | Send ROOT to the payout account |
-| `less than ... intervals` | The balance becomes low | Send ROOT to the payout account |
-| `is still owed ... its window ends in` | The deadline is near | Look at the other messages and repair the cause now |
-| `the declared terms name payout address` | The declaration has a different address | Send a new `SHARE_DECLARE` with the address from `voterpay address`. For a period that cannot be changed, pay from the declared address |
-| `has not declared a reward share yet` | There is no declaration | Send `SHARE_DECLARE` |
-| `was not paid in full` | The interval is closed. The shortfall is final | Find the cause, tell your voters, then run `acknowledge` |
-| `the indexer is ... blocks behind` | The indexer is not up to date | Wait, or restart the indexer |
-| `the relay is not synced` | The relay is not up to date | Wait, or repair the relay |
-| `the voters found do not add up` | A voter is missing from the list | Run `plan` again later. If the message stays, check the indexer |
-| `Check the indexer` | The indexer asks for more than the relay's blocks permit | Do not pay by hand. Compare your indexer with a public one, and build its index again if necessary |
-| `are not those of the relay` | The indexer shows different terms | Check the indexer |
-| `does not confirm that block` | The indexer and the relay show different blocks | Check that both are on the same chain |
-| `above max_batch` | The batch is larger than your maximum | Check the amount, then increase `max_batch` |
-| `refused ...: fee_too_low` | The lowest permitted fee increased | Update `milestones.json` if your relay has a new version, then run `resign` |
-| `refused ...: insufficient_balance` | The balance became too low after the transfers were signed | Send ROOT to the payout account. The next run sends the transfers again |
-| `refused ...` with a different code | The relay does not accept the transfer | Wait for the next run. If the refusal stays, run `resign` |
-| `which this tool did not make` | Another program used the payout key | Find that program and stop it. Then run `abandon` |
-| `can still be included` | `abandon` could cause a double payment, so it did nothing | Use `run` or `resign` |
-| `another run holds the lock` | A run is in operation | Wait until it stops |
+## Nothing to worry about
 
-## Repair of a batch that does not continue
+| You see | What's going on |
+|---|---|
+| `nothing is owed` | Everyone has been paid |
+| `batch in flight` or `the batch is not final yet` | Transfers are on their way. The next run follows up |
+| `another run holds the lock` | A run is already busy. Wait until it's done |
+| `refused ...: fee_too_low` | The network fee went up. The next run fixes this. If it keeps coming back, type `voterpay update` |
 
-1. Stop the timer: `systemctl stop voterpay.timer`.
-2. Run `voterpay run` and read the messages.
-3. For a refused transfer, run `voterpay resign`. Voters who are already paid do not get a second payment, because each transfer keeps its nonce.
-4. For a nonce that a different transaction used, run `voterpay abandon`. The next run pays what is still owed.
-5. Start the timer again: `systemctl start voterpay.timer`.
+## Money
 
-Do not delete `pending.json`. If you delete it while a transfer can still be included, voters can be paid twice.
+| You see | What to do |
+|---|---|
+| `Top it up; the next run pays` | There isn't enough for this payout. Send ROOT to your payout wallet |
+| `less than ... intervals` | Your payout wallet is running low. Send some ROOT |
+| `refused ...: insufficient_balance` | The wallet ran out while paying. Send ROOT and the next run continues |
+| `above max_batch` | This payout is larger than the limit you set. If the amount is right, raise `max_batch` |
+
+## Your announcement
+
+| You see | What to do |
+|---|---|
+| `has not declared a reward share yet` | Send a `SHARE_DECLARE` from your validator wallet |
+| `the declared terms name payout address` | You announced a different address than Voterpay's. Send a new `SHARE_DECLARE` with the address from `voterpay address` |
+| `is still owed ... its window ends in` | Time is running out for this interval. Solve the other messages first, today |
+| `was not paid in full` | Time ran out and this can't be repaired. Find out why, tell your voters, then type `voterpay acknowledge` to silence the message |
+
+## Your relay and indexer
+
+| You see | What to do |
+|---|---|
+| `the relay is not synced` or `the indexer is ... blocks behind` | Give it some time to catch up, or restart it |
+| `the indexer's list of votes does not show` | One or more voters can't be found, and everyone else is paid. Usually this passes. If it doesn't, check your indexer |
+| `Nothing is paid` | The indexer contradicts itself. If this doesn't pass, check your indexer |
+| `Check the indexer` | It asks for more than you promised. Don't pay by hand. Compare it with a public indexer, and rebuild its index if they differ |
+| `are not those of the relay` or `does not confirm that block` | Your relay and indexer disagree. Make sure both are on the same network and up to date |
+
+## A payout that's stuck
+
+This is rare. If a transfer keeps being refused, go through these steps:
+
+1. Type `voterpay stop`, so nothing happens while you look.
+2. Type `voterpay run` and read what it says.
+3. Is a transfer still refused? Type `voterpay resign`. It signs the same payments again, so nobody is paid twice.
+4. Does it say `which this tool did not make`? Then something else used your payout wallet. Stop that first, then type `voterpay abandon`. The next run pays what's still owed.
+5. Type `voterpay start`.
+
+If `abandon` says that a transfer `can still be included`, it did nothing, to be safe. Use `voterpay run` or `voterpay resign`.
+
+Whatever you do, don't delete `pending.json`. It's what keeps your voters from being paid twice.

@@ -1,16 +1,19 @@
 [Unit]
-Description=IceRoot reward share: pay the voters what the indexer counts as owed
+Description=Voterpay: pay the voters of this validator
 After=network-online.target
 Wants=network-online.target
-OnFailure=voterpay-alert.service
 
 [Service]
 Type=oneshot
 User=voterpay
 Group=voterpay
-ExecStart=/usr/local/bin/voterpay --config /etc/voterpay/voterpay.json run
+ExecStart=/opt/voterpay/bin/voterpay --config /etc/voterpay/voterpay.json --text run
+ExecStopPost=/opt/voterpay/bin/voterpay-notify
+# 1 is a warning: the run itself went well.
+SuccessExitStatus=1
 # A batch may wait up to confirm_timeout_seconds for finality.
-TimeoutStartSec=30min
+TimeoutStartSec=60min
+UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

@@ -65,6 +65,8 @@ struct Node {
     refuse: Option<(u64, &'static str)>,
     /// The indexer claims that nothing was credited.
     forgetful: bool,
+    /// The indexer's list of votes leaves this voter out.
+    hidden: Option<String>,
     submissions: usize,
 }
 
@@ -154,26 +156,42 @@ impl Node {
             "/block" => {
                 let index = q["block_identifier"]["index"].as_u64().unwrap();
                 let mine = self.produced().into_iter().find(|(h, _)| *h == index);
-                ok(json!({ "block": { "block_identifier": Node::block_id(index), "timestamp": self.time(index), "metadata": {
+                ok(
+                    json!({ "block": { "block_identifier": Node::block_id(index), "timestamp": self.time(index), "metadata": {
                     "producer": if mine.is_some() { self.validator.clone() } else { "tice1other".to_owned() },
-                    "forger_payout": mine.map_or(ROOT, |m| m.1).to_string() } } }))
+                    "forger_payout": mine.map_or(ROOT, |m| m.1).to_string() } } }),
+                )
             }
             "/account/details" => {
                 let nonce = self.confirmed(&address);
                 let pooled = self.pool.iter().filter(|t| t.sender == address).map(|t| t.nonce).max().unwrap_or(nonce);
                 ok(json!({ "nonce": nonce.to_string(), "mempool_nonce": pooled.to_string() }))
             }
-            "/account/balance" => ok(json!({ "balances": [{ "value": self.balances.get(&address).copied().unwrap_or(0).to_string(),
-                "currency": { "symbol": "ROOT" } }] })),
+            "/account/balance" => {
+                ok(json!({ "balances": [{ "value": self.balances.get(&address).copied().unwrap_or(0).to_string(),
+                "currency": { "symbol": "ROOT" } }] }))
+            }
             "/validator/list" => {
-                let latest = self.terms.last().map(|(at, share, payout)| json!({ "share_basis_points": share, "interval_days": self.days,
-                    "payout_address": payout, "change_height": (at - self.zero_ms) / 8_000 }));
-                ok(Node::page(q, "validators", vec![json!({ "name": "myvalidator", "address": self.validator, "status": "active",
-                    "registration_height": 1, "terms": latest })]))
+                let latest = self.terms.last().map(|(at, share, payout)| {
+                    json!({ "share_basis_points": share, "interval_days": self.days,
+                    "payout_address": payout, "change_height": (at - self.zero_ms) / 8_000 })
+                });
+                ok(Node::page(
+                    q,
+                    "validators",
+                    vec![json!({ "name": "myvalidator", "address": self.validator, "status": "active",
+                    "registration_height": 1, "terms": latest })],
+                ))
             }
             "/validator/terms" => {
-                let rows = self.terms.iter().map(|(at, _, payout)| json!({ "payout_address": payout,
-                    "effective_from_ms": voterpay::plan::effective_from_ms(self.epoch, *at, self.days as u32) })).collect();
+                let rows = self
+                    .terms
+                    .iter()
+                    .map(|(at, _, payout)| {
+                        json!({ "payout_address": payout,
+                    "effective_from_ms": voterpay::plan::effective_from_ms(self.epoch, *at, self.days as u32) })
+                    })
+                    .collect();
                 ok(Node::page(q, "terms", rows))
             }
             "/validator/sharing" => {
@@ -199,23 +217,37 @@ impl Node {
             }
             "/search/blocks" => {
                 let (from, to) = (q["min_time_ms"].as_u64().unwrap(), q["max_time_ms"].as_u64().unwrap());
-                let rows = self.produced().iter().filter(|(h, _)| (from..=to).contains(&self.time(*h)))
-                    .map(|(h, _)| json!({ "block_identifier": Node::block_id(*h) })).collect();
+                let rows = self
+                    .produced()
+                    .iter()
+                    .filter(|(h, _)| (from..=to).contains(&self.time(*h)))
+                    .map(|(h, _)| json!({ "block_identifier": Node::block_id(*h) }))
+                    .collect();
                 ok(Node::page(q, "blocks", rows))
             }
             "/search/votes" => {
                 let mut voters: Vec<&String> = self.intervals.iter().flat_map(|i| i.voters.keys()).collect();
                 voters.sort();
                 voters.dedup();
-                let rows = voters.into_iter().filter(|v| q["voter"].as_str().is_none_or(|w| w == *v))
-                    .map(|v| json!({ "voter": v, "timestamp": self.epoch, "votes": [{ "validator": "myvalidator" }] })).collect();
+                voters.retain(|v| self.hidden.as_ref() != Some(*v));
+                let rows = voters
+                    .into_iter()
+                    .filter(|v| q["voter"].as_str().is_none_or(|w| w == *v))
+                    .map(|v| json!({ "voter": v, "timestamp": self.epoch, "votes": [{ "validator": "myvalidator" }] }))
+                    .collect();
                 ok(Node::page(q, "votes", rows))
             }
             "/search/transactions" => {
                 let id = q.pointer("/transaction_identifier/hash").and_then(Value::as_str);
-                let rows = self.ledger.iter().rev()
-                    .filter(|t| id.map_or(t.sender == address || t.outputs.iter().any(|(a, _)| *a == address), |id| t.id == id))
-                    .map(Node::tx_row).collect();
+                let rows = self
+                    .ledger
+                    .iter()
+                    .rev()
+                    .filter(|t| {
+                        id.map_or(t.sender == address || t.outputs.iter().any(|(a, _)| *a == address), |id| t.id == id)
+                    })
+                    .map(Node::tx_row)
+                    .collect();
                 ok(Node::page(q, "transactions", rows))
             }
             "/mempool/transaction" => {
@@ -232,8 +264,11 @@ impl Node {
                 for (index, item) in q["transactions"].as_array().unwrap().iter().enumerate() {
                     let bytes = hex::decode(item["signed_transaction"].as_str().unwrap()).unwrap();
                     let params = self.chain.params(u32::try_from(self.tip + 1).unwrap());
-                    let tx = Transaction::<Operation>::decode(&bytes, &tx_rules(params)).expect("a transaction the network reads");
-                    let Operation::Transfer(transfer) = &tx.unsigned().operation else { panic!("only transfers are sent") };
+                    let tx = Transaction::<Operation>::decode(&bytes, &tx_rules(params))
+                        .expect("a transaction the network reads");
+                    let Operation::Transfer(transfer) = &tx.unsigned().operation else {
+                        panic!("only transfers are sent")
+                    };
                     let hrp = self.chain.hrp();
                     let text = |a| heartwood_primitives::Address::from_bytes(a).to_text(hrp);
                     let tx = Tx {
@@ -244,7 +279,14 @@ impl Node {
                         outputs: transfer.lines.iter().map(|l| (text(l.recipient), l.amount)).collect(),
                         height: 0,
                     };
-                    let next = self.pool.iter().filter(|t| t.sender == tx.sender).map(|t| t.nonce).max().unwrap_or(self.confirmed(&tx.sender)) + 1;
+                    let next = self
+                        .pool
+                        .iter()
+                        .filter(|t| t.sender == tx.sender)
+                        .map(|t| t.nonce)
+                        .max()
+                        .unwrap_or(self.confirmed(&tx.sender))
+                        + 1;
                     let code = if self.ledger.iter().any(|t| t.id == tx.id) {
                         "already_confirmed"
                     } else if self.pool.iter().any(|t| t.id == tx.id) {
@@ -261,7 +303,10 @@ impl Node {
                     };
                     invalid.push(json!({ "index": index, "error": { "details": { "refusal": code } } }));
                 }
-                (if invalid.is_empty() { 200 } else { 422 }, json!({ "accepted": [], "excess": [], "invalid": invalid }))
+                (
+                    if invalid.is_empty() { 200 } else { 422 },
+                    json!({ "accepted": [], "excess": [], "invalid": invalid }),
+                )
             }
             other => (404, json!({ "message": format!("route_not_found {other}") })),
         }
@@ -287,7 +332,7 @@ struct World {
 }
 
 fn load_chain() -> Chain {
-    Chain::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/testnet")).unwrap()
+    Chain::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("network/testnet")).unwrap()
 }
 
 fn account(chain: &Chain, index: u32) -> String {
@@ -327,14 +372,31 @@ impl World {
         }
         let dir = std::env::temp_dir().join(format!("voterpay-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let config = Config::parse(&json!({ "validator": "myvalidator", "relay": "127.0.0.1:1", "indexer": "127.0.0.1:2",
+        let config = Config::parse(
+            &json!({ "validator": "myvalidator", "relay": "127.0.0.1:1", "indexer": "127.0.0.1:2",
             "crypto_dir": "/none", "key_file": "/none", "passphrase_file": "/none", "state_dir": dir.to_str().unwrap(),
-            "confirm_timeout_seconds": 0, "runway_intervals": 0 }).to_string()).unwrap();
+            "confirm_timeout_seconds": 0, "runway_intervals": 0 })
+            .to_string(),
+        )
+        .unwrap();
         let node = Node {
-            chain: load_chain(), zero_ms, epoch, days, tip: TIP, final_lag: 0, validator: account(&chain, 0), intervals,
+            chain: load_chain(),
+            zero_ms,
+            epoch,
+            days,
+            tip: TIP,
+            final_lag: 0,
+            validator: account(&chain, 0),
+            intervals,
             terms: vec![(epoch - 2 * DAY, 5_000, our.clone())],
             balances: BTreeMap::from([(our.clone(), 1_000 * ROOT)]),
-            pool: Vec::new(), ledger: Vec::new(), fee_floor: 0, refuse: None, forgetful: false, submissions: 0,
+            pool: Vec::new(),
+            ledger: Vec::new(),
+            fee_floor: 0,
+            refuse: None,
+            forgetful: false,
+            hidden: None,
+            submissions: 0,
         };
         World { wire: Wire(RefCell::new(node)), chain, config, key, our, dir }
     }
@@ -382,7 +444,11 @@ impl Drop for World {
 
 #[track_caller]
 fn has(report: &Report, level: Level, text: &str) {
-    assert!(report.findings().iter().any(|(l, t)| *l == level && t.contains(text)), "no {level:?} {text:?} in {:?}", report.findings());
+    assert!(
+        report.findings().iter().any(|(l, t)| *l == level && t.contains(text)),
+        "no {level:?} {text:?} in {:?}",
+        report.findings()
+    );
 }
 
 #[test]
@@ -441,7 +507,7 @@ fn a_half_paid_batch_is_signed_again_and_completed() {
     // The first transfer is in the chain, the second is refused for good: the case that had no way out.
     let w = World::new("resign", 300, 1, 2 * HOUR);
     w.wire.0.borrow_mut().refuse = Some((2, "fee_too_low"));
-    has(&w.run(), Level::Critical, "run `resign`");
+    has(&w.run(), Level::Critical, "signs it again at the present fee");
     w.mine();
     has(&w.run(), Level::Critical, "nonce 2: fee_too_low");
     has(&w.act(|ctx, j, r| ctx.abandon(j, &w.our, r)), Level::Critical, "can still be included");
@@ -458,6 +524,48 @@ fn a_half_paid_batch_is_signed_again_and_completed() {
     w.mine();
     has(&w.run(), Level::Ok, "batch of 2 paid and final");
     assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_rise_of_the_fee_floor_is_repaired_by_the_next_run() {
+    let mut w = World::new("fees", 300, 1, 2 * HOUR);
+    let paid = w.run();
+    assert_eq!(paid.level(), Level::Ok);
+    // The transfers fall out of the pool and the floor rises above their fee. A higher
+    // fee_percent stands for the new milestones of an updated release.
+    let fee = {
+        let mut node = w.wire.0.borrow_mut();
+        let fee = node.pool.iter().map(|t| t.fee).max().unwrap();
+        node.pool.clear();
+        node.fee_floor = fee + 1;
+        fee
+    };
+    has(&w.run(), Level::Critical, "fee_too_low");
+    w.config.fee_percent = 1_000;
+    let repaired = w.run();
+    has(&repaired, Level::Ok, "signed again with nonce(s) [1, 2]");
+    assert_eq!(repaired.level(), Level::Ok, "{:?}", repaired.findings());
+    assert!(w.wire.0.borrow().pool.iter().all(|t| t.fee > fee));
+    w.mine();
+    has(&w.run(), Level::Ok, "batch of 2 paid and final");
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_voter_that_is_not_found_is_reported_and_the_others_are_paid() {
+    let w = World::new("hidden", 5, 1, 2 * HOUR);
+    w.wire.0.borrow_mut().hidden = Some(voter(&w.chain, 2));
+    has(&w.run(), Level::Critical, "does not show. All other voters are paid");
+    w.mine();
+    has(&w.run(), Level::Critical, "does not show");
+    assert_eq!(w.wire.0.borrow().ledger[0].outputs.len(), 4);
+    // The indexer is repaired: only the missing voter is paid.
+    w.wire.0.borrow_mut().hidden = None;
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    assert_eq!(w.wire.0.borrow().ledger[1].outputs.len(), 1);
     w.assert_paid_once();
 }
 
@@ -489,7 +597,14 @@ fn a_nonce_used_by_another_transaction_is_abandoned_and_paid_in_a_new_batch() {
     {
         let mut node = w.wire.0.borrow_mut();
         node.pool.retain(|t| t.nonce == 1);
-        node.pool.push(Tx { id: foreign.id, sender: w.our.clone(), nonce: 2, fee: foreign.fee, outputs: vec![(account(&w.chain, 5), 7)], height: 0 });
+        node.pool.push(Tx {
+            id: foreign.id,
+            sender: w.our.clone(),
+            nonce: 2,
+            fee: foreign.fee,
+            outputs: vec![(account(&w.chain, 5), 7)],
+            height: 0,
+        });
         node.mine();
     }
     let report = w.run();
@@ -537,12 +652,29 @@ fn a_wrong_payout_address_is_reported_before_the_first_payment_day() {
     let other = account(&w.chain, 0);
     let now = now_ms();
     w.wire.0.borrow_mut().terms.push((now - HOUR, 5_000, other.clone()));
-    has(&w.act(|ctx, _, r| { let at = ctx.health(r)?; ctx.check(&w.our, &at, None, r) }), Level::Critical, "Send a new SHARE_DECLARE");
+    has(
+        &w.act(|ctx, _, r| {
+            let at = ctx.health(r)?;
+            ctx.check(&w.our, &at, None, r)
+        }),
+        Level::Critical,
+        "Send a new SHARE_DECLARE",
+    );
     w.config.other_payout_addresses.push(other);
-    let quiet = w.act(|ctx, _, r| { let at = ctx.health(r)?; ctx.check(&w.our, &at, None, r) });
+    let quiet = w.act(|ctx, _, r| {
+        let at = ctx.health(r)?;
+        ctx.check(&w.our, &at, None, r)
+    });
     assert_eq!(quiet.level(), Level::Ok, "{:?}", quiet.findings());
     w.wire.0.borrow_mut().terms.clear();
-    has(&w.act(|ctx, _, r| { let at = ctx.health(r)?; ctx.check(&w.our, &at, None, r) }), Level::Warn, "has not declared");
+    has(
+        &w.act(|ctx, _, r| {
+            let at = ctx.health(r)?;
+            ctx.check(&w.our, &at, None, r)
+        }),
+        Level::Warn,
+        "has not declared",
+    );
 }
 
 #[test]
@@ -550,7 +682,10 @@ fn a_final_shortfall_alarms_until_it_is_acknowledged() {
     // The interval ended 25 hours ago, so its window is over.
     let w = World::new("closed", 3, 1, 25 * HOUR);
     has(&w.run(), Level::Critical, "was not paid in full");
-    w.act(|ctx, j, r| { let at = ctx.health(r)?; ctx.acknowledge(j, &at, r) });
+    w.act(|ctx, j, r| {
+        let at = ctx.health(r)?;
+        ctx.acknowledge(j, &at, r)
+    });
     assert_eq!(w.run().level(), Level::Ok);
     // A larger shortfall is news again.
     *w.wire.0.borrow_mut().intervals[0].voters.get_mut(&voter(&w.chain, 1)).unwrap() += 1;

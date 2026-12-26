@@ -8,36 +8,45 @@
 //! voterpay --config voterpay.json resign    # sign a refused batch again, with the same nonces
 //! voterpay --config voterpay.json abandon   # close a batch of which a part can never be included
 //! voterpay --config voterpay.json acknowledge   # silence final shortfalls you know of
-//! voterpay --config voterpay.json import --mnemonic-file F --expect ADDRESS
+//! voterpay --config voterpay.json new-wallet --mnemonic-out F
+//!                                                 # make a payout wallet; F gets its 24 words
+//! voterpay --config voterpay.json import --mnemonic-file F [--expect ADDRESS] [--top-up]
 //!                                                 # seal an account's phrase into key_file
 //! ```
 //!
-//! Every command prints a JSON report on standard output. The exit code is 0 when nothing needs
-//! the operator, 1 for a warning and 2 for a critical finding or an error (a systemd unit's
-//! `OnFailure=` can raise the alert).
+//! Every command prints a report: text on a terminal, JSON elsewhere (or choose with
+//! `--text` and `--json`). The exit code is 0 when nothing needs
+//! the operator, 1 for a warning and 2 for a critical finding or an error.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::io::IsTerminal;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use serde_json::json;
 use voterpay::api::{Api, Http};
 use voterpay::chain::{Chain, PayoutKey};
 use voterpay::config::Config;
 use voterpay::journal::Journal;
 use voterpay::run::{Context, Level, Report, root};
-use voterpay::{Result, err};
-use serde_json::json;
+use voterpay::{Result, err, fail};
 
 #[derive(Debug, Parser)]
-#[command(name = "voterpay", about = "Pays a validator's declared reward share to its voters")]
+#[command(name = "voterpay", version, about = "Pays a validator's declared reward share to its voters")]
 struct Cli {
     /// The configuration file.
     #[arg(long, default_value = "/etc/voterpay/voterpay.json")]
     config: PathBuf,
     #[command(subcommand)]
     command: Command,
+    /// Print the full report as JSON, also on a terminal.
+    #[arg(long, global = true)]
+    json: bool,
+    /// Print text, also when the output is not a terminal.
+    #[arg(long, global = true, conflicts_with = "json")]
+    text: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -56,18 +65,29 @@ enum Command {
     Abandon,
     /// Accept the final shortfalls of closed intervals, so that they no longer raise the alarm.
     Acknowledge,
+    /// Make a new payout wallet: a new key_file, and its 24 words in a new private file. Write the
+    /// words down and delete that file.
+    NewWallet {
+        /// The new file for the 24 words (mode 0600).
+        #[arg(long)]
+        mnemonic_out: PathBuf,
+    },
     /// Seal the account key of a 24-word phrase into the configured key_file (a new file), under
     /// the configured passphrase.
     Import {
         /// The file with the phrase, mode 0600. Delete it once the key file is written.
         #[arg(long)]
         mnemonic_file: PathBuf,
-        /// The account's address: the key is written only for the index that makes it.
+        /// The account's address: the key is written only for the index that makes it. Without
+        /// it, the first account of the phrase is taken.
         #[arg(long)]
-        expect: String,
+        expect: Option<String>,
         /// The highest account index of the phrase to try.
         #[arg(long, default_value_t = 20)]
         max_index: u32,
+        /// Write top_up_key_file instead of key_file.
+        #[arg(long)]
+        top_up: bool,
     },
 }
 
@@ -77,7 +97,11 @@ fn main() -> ExitCode {
     if let Err(error) = execute(&cli, &mut report) {
         report.add(Level::Critical, error.0);
     }
-    println!("{}", serde_json::to_string_pretty(&report.to_json()).unwrap_or_default());
+    if cli.text || (std::io::stdout().is_terminal() && !cli.json) {
+        print!("{}", report.to_text());
+    } else {
+        println!("{}", serde_json::to_string_pretty(&report.to_json()).unwrap_or_default());
+    }
     if let Ok(config) = Config::load(&cli.config)
         && matches!(cli.command, Command::Run | Command::Check)
         && let Ok(journal) = Journal::open(&config.state_dir)
@@ -87,15 +111,40 @@ fn main() -> ExitCode {
     ExitCode::from(report.level() as u8)
 }
 
+/// A new phrase in the new file `path`, readable by its owner only.
+fn write_new_phrase(path: &Path) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let phrase = voterpay::mnemonic::generate()?;
+    let what = format!("writing {}", path.display());
+    let mut file =
+        std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path).map_err(fail(&what))?;
+    file.write_all(phrase.as_bytes()).and_then(|()| file.sync_all()).map_err(fail(&what))
+}
+
 fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
     let config = Config::load(&cli.config)?;
     let chain = Chain::load(&config.crypto_dir)?;
-    if let Command::Import { mnemonic_file, expect, max_index } = &cli.command {
-        let expect = chain.address(expect)?;
-        let (index, key) = PayoutKey::import(mnemonic_file, &expect, *max_index, &config.key_file, &config.passphrase_file)?;
+    if let Command::NewWallet { mnemonic_out } = &cli.command {
+        if config.key_file.exists() {
+            return err(format!("{} exists already; it is never replaced", config.key_file.display()));
+        }
+        write_new_phrase(mnemonic_out)?;
+        let (_, key) = PayoutKey::import(mnemonic_out, None, 0, &config.key_file, &config.passphrase_file)?;
+        report.fact("address", json!(key.address.to_text(chain.hrp())));
+        return Ok(());
+    }
+    if let Command::Import { mnemonic_file, expect, max_index, top_up } = &cli.command {
+        let expect = expect.as_deref().map(|text| chain.address(text)).transpose()?;
+        let (key_file, passphrase_file) = match (top_up, &config.top_up_key_file, &config.top_up_passphrase_file) {
+            (false, _, _) => (&config.key_file, &config.passphrase_file),
+            (true, Some(key), Some(pass)) => (key, pass),
+            (true, _, _) => return err("the configuration has no top_up_key_file"),
+        };
+        let (index, key) = PayoutKey::import(mnemonic_file, expect.as_ref(), *max_index, key_file, passphrase_file)?;
         report.fact("address", json!(key.address.to_text(chain.hrp())));
         report.fact("account_index", json!(index));
-        report.fact("key_file", json!(config.key_file.display().to_string()));
+        report.fact("key_file", json!(key_file.display().to_string()));
         return Ok(());
     }
     if let Command::Address = cli.command {
@@ -114,7 +163,7 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
     };
     let open_key = || PayoutKey::open(&config.key_file, &config.passphrase_file);
     match cli.command {
-        Command::Address | Command::Import { .. } => Ok(()),
+        Command::Address | Command::Import { .. } | Command::NewWallet { .. } => Ok(()),
         Command::Plan => {
             // Without a key file (a trial before the setup) the plan takes the declared address.
             let our = if config.key_file.exists() {
@@ -148,7 +197,7 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
         Command::Resign => {
             let journal = Journal::open(&config.state_dir)?;
             ctx.health(report)?;
-            ctx.resign(&journal, &open_key()?, report)
+            ctx.resign(&journal, &open_key()?, report).map(|_| ())
         }
         Command::Abandon => {
             let journal = Journal::open(&config.state_dir)?;

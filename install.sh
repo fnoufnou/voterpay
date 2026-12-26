@@ -1,0 +1,412 @@
+#!/bin/bash
+# Installs, configures and updates Voterpay.
+#
+#   curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh | sudo bash
+#
+# It installs what is missing, builds this version from source, asks a few questions and switches
+# the hourly payouts on. Run it again at any time: your wallet and settings stay as they are.
+#
+#   --setup    ask the questions only
+#   --update   install this version and ask nothing
+#   --force    build again, also when this version is installed already
+#
+# VOTERPAY_SOURCE=/path/to/voterpay installs from a local copy instead of GitHub.
+set -euo pipefail
+
+VERSION=0.1.0-beta.2
+RUST=1.100.1
+REPO=https://github.com/fnoufnou/voterpay
+HOME_DIR=/opt/voterpay
+ETC=/etc/voterpay
+STATE=/var/lib/voterpay
+CONFIG=$ETC/voterpay.json
+
+WORK='' WORDS=''
+cleanup() {
+  [ -z "$WORK" ] || rm -rf "$WORK"
+  [ -z "$WORDS" ] || { find "$WORDS" -type f -exec shred -u {} + 2> /dev/null; rm -rf "$WORDS"; }
+}
+trap cleanup EXIT
+
+say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
+note() { printf '  %s\n' "$*"; }
+die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+as_user() { (cd / && runuser -u voterpay -- "$@"); }
+
+# Questions are read from the terminal, because standard input is the script itself in `curl | bash`.
+ask() { # variable, question, default
+  local _reply
+  read -r -p "  $2${3:+ [$3]}: " _reply < /dev/tty || die "No _reply was given."
+  printf -v "$1" '%s' "${_reply:-${3:-}}"
+}
+ask_secret() { # variable, question
+  local _reply
+  read -r -s -p "  $2: " _reply < /dev/tty || die "No _reply was given."
+  printf '\n' > /dev/tty
+  printf -v "$1" '%s' "$_reply"
+}
+yes_no() { # question, default (y or n)
+  local _choice
+  while true; do
+    ask _choice "$1 (y/n)" "$2"
+    case "$_choice" in [Yy]*) return 0 ;; [Nn]*) return 1 ;; esac
+  done
+}
+
+prerequisites() {
+  say "1/4 Checking what this machine needs"
+  [ "$(uname -s)" = Linux ] || die "Voterpay needs Linux."
+  case "$(uname -m)" in x86_64 | aarch64) ;; *) die "Voterpay needs a 64-bit x86 or ARM machine." ;; esac
+  command -v systemctl > /dev/null || die "Voterpay needs systemd for the hourly payouts."
+  local missing=() tool
+  for tool in curl jq tar cc c++ cmake make runuser shred; do
+    command -v "$tool" > /dev/null || missing+=("$tool")
+  done
+  [ -d /etc/ssl/certs ] && [ -n "$(ls /etc/ssl/certs 2> /dev/null)" ] || missing+=(ca-certificates)
+  if [ ${#missing[@]} -gt 0 ]; then
+    note "Installing: ${missing[*]}"
+    if command -v apt-get > /dev/null; then
+      export DEBIAN_FRONTEND=noninteractive
+      apt-get update -qq < /dev/null || die "apt-get update failed. Fix that first, then run this again."
+      apt-get install -y -qq curl ca-certificates jq tar gcc g++ libc6-dev make cmake util-linux coreutils < /dev/null > /dev/null ||
+        die "The packages could not be installed. Fix that first, then run this again."
+    elif command -v dnf > /dev/null; then
+      dnf install -y -q curl ca-certificates jq tar gcc gcc-c++ make cmake util-linux coreutils < /dev/null ||
+        die "The packages could not be installed. Fix that first, then run this again."
+    else
+      die "Install these with your package manager, then run this again: ${missing[*]}"
+    fi
+  fi
+  local free
+  mkdir -p "$HOME_DIR"
+  free=$(df -Pk "$HOME_DIR" | awk 'NR==2 {print int($4 / 1048576)}')
+  [ "$free" -ge 3 ] || die "Voterpay needs 3 GB of free disk space to build; $HOME_DIR has $free GB."
+  note "All set."
+}
+
+rust() {
+  export RUSTUP_HOME=$HOME_DIR/rust/rustup CARGO_HOME=$HOME_DIR/rust/cargo
+  if ! "$CARGO_HOME/bin/rustup" run "$RUST" rustc --version > /dev/null 2>&1; then
+    note "Getting the Rust compiler (only for Voterpay, in $HOME_DIR/rust)"
+    local target base
+    target=$(uname -m)-unknown-linux-gnu
+    base=https://static.rust-lang.org/rustup/dist/$target
+    curl -fsSL "$base/rustup-init" -o "$WORK/rustup-init"
+    curl -fsSL "$base/rustup-init.sha256" -o "$WORK/rustup-init.sha256"
+    [ "$(sha256sum "$WORK/rustup-init" | cut -d' ' -f1)" = "$(cut -d' ' -f1 "$WORK/rustup-init.sha256")" ] ||
+      die "The download of the Rust compiler is damaged. Try again."
+    chmod 755 "$WORK/rustup-init"
+    "$WORK/rustup-init" -y -q --no-modify-path --profile minimal --default-toolchain "$RUST" < /dev/null > "$WORK/rust.log" 2>&1 ||
+      { cat "$WORK/rust.log" >&2; die "The Rust compiler could not be installed."; }
+  fi
+}
+
+build() {
+  say "2/4 Installing Voterpay $VERSION"
+  WORK=$(mktemp -d "$HOME_DIR/build.XXXXXX")
+  rust
+  mkdir "$WORK/src"
+  if [ -n "${VOTERPAY_SOURCE:-}" ]; then
+    tar -C "$VOTERPAY_SOURCE" --exclude=./target --exclude=./.git -cf - . | tar -C "$WORK/src" --no-same-owner -xf -
+  else
+    curl -fsSL "$REPO/archive/refs/tags/v$VERSION.tar.gz" | tar -C "$WORK/src" --no-same-owner --strip-components=1 -xzf - ||
+      die "Version $VERSION could not be downloaded from $REPO."
+  fi
+  note "Building. This takes a few minutes."
+  (cd "$WORK/src" && "$CARGO_HOME/bin/cargo" "+$RUST" build --release --locked < /dev/null > "$WORK/build.log" 2>&1) ||
+    { tail -n 30 "$WORK/build.log" >&2; die "The build failed."; }
+
+  id voterpay > /dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --no-create-home --shell /usr/sbin/nologin voterpay
+  install -d -m 755 "$HOME_DIR/bin" "$HOME_DIR/network"
+  local src=$WORK/src
+  # A new file and a rename, so that a run in progress keeps its own program.
+  install -m 755 "$src/target/release/voterpay" "$HOME_DIR/bin/voterpay.new"
+  mv "$HOME_DIR/bin/voterpay.new" "$HOME_DIR/bin/voterpay"
+  install -m 755 "$src/deploy/voterpay-notify" "$HOME_DIR/bin/voterpay-notify"
+  install -m 755 "$src/deploy/voterpay-command" /usr/local/bin/voterpay.new
+  mv /usr/local/bin/voterpay.new /usr/local/bin/voterpay
+  install -m 644 "$src/install.sh" "$HOME_DIR/install.sh.new"
+  mv "$HOME_DIR/install.sh.new" "$HOME_DIR/install.sh"
+  install -m 644 "$src"/network/testnet/*.json "$HOME_DIR/network/"
+  install -m 644 "$src/deploy/voterpay.service" "$src/deploy/voterpay.timer" /etc/systemd/system/
+  systemctl daemon-reload
+  printf '%s\n' "$VERSION" > "$HOME_DIR/VERSION"
+  rm -rf "$WORK"
+  note "Installed."
+}
+
+# The network's rules: those of a node on this machine if there is one, else those of this version.
+network_files() {
+  local found dir=$HOME_DIR/network
+  install -d -m 700 -o voterpay -g voterpay "$ETC" "$ETC/network" "$STATE"
+  found=$(find /home /root /var/lib /opt /srv /etc -maxdepth 7 -path '*/testnet/crypto/milestones.json' -printf '%T@ %h\n' 2> /dev/null | sort -rn | head -n 1 | cut -d' ' -f2- || true)
+  if [ -n "$found" ] && [ -r "$found/network.json" ] &&
+    [ "$(jq -r .genesisHash "$found/network.json")" = "$(jq -r .genesisHash "$dir/network.json")" ]; then
+    dir=$found
+  fi
+  install -m 600 -o voterpay -g voterpay "$dir/network.json" "$dir/milestones.json" "$ETC/network/"
+}
+
+setting() { [ -r "$CONFIG" ] && jq -r --arg key "$1" '.[$key] // empty' "$CONFIG" || true; }
+save_setting() { # key, value; an empty value removes the key
+  local new=$ETC/.voterpay.json.new
+  jq --arg key "$1" --arg value "$2" 'if $value == "" then del(.[$key]) else .[$key] = $value end' "$CONFIG" > "$new"
+  chown voterpay:voterpay "$new"
+  chmod 600 "$new"
+  mv "$new" "$CONFIG"
+}
+api() { # address, route, fields
+  curl -fsS -m 20 -H 'Content-Type: application/json' "http://$1/api$2" \
+    -d "$(jq -nc --argjson fields "$3" '{network_identifier: {blockchain: "iceroot", network: "testnet"}} + $fields')" 2> /dev/null
+}
+ask_node() { # variable, question, default, route
+  local address
+  while true; do
+    ask address "$2" "$3"
+    address=${address#http://}
+    address=${address%/}
+    address=${address/localhost/127.0.0.1}
+    if api "$address" "$4" '{}' > /dev/null; then
+      note "Connected."
+      break
+    fi
+    note "No answer from $address. Is it running, and may this machine reach it?"
+    yes_no "Use this address anyway" n && break
+  done
+  printf -v "$1" '%s' "$address"
+}
+validator_address() { # relay, name
+  local offset=0 page
+  while true; do
+    page=$(api "$1" /validator/list "{\"offset\": $offset, \"limit\": 100}") || return 1
+    jq -er --arg name "$2" '.validators[] | select(.name == $name) | .address' <<< "$page" && return 0
+    offset=$(jq -er '.next_offset // empty' <<< "$page") || return 1
+  done
+}
+new_passphrase() { # file; the key files are encrypted with it
+  [ -s "$1" ] && return
+  install -m 600 -o voterpay -g voterpay /dev/null "$1"
+  head -c 32 /dev/urandom | base64 | tr -d '\n' > "$1"
+}
+address_of() { jq -r '.facts.address // empty'; }
+problem_of() { jq -r '[.findings[].text] | join(" ")'; }
+
+# A private place in memory for the 24 words; it is wiped when the script ends.
+words_dir() {
+  WORDS=$(mktemp -d /run/voterpay.XXXXXX)
+  chown voterpay:voterpay "$WORDS"
+}
+import_words() { # question, extra arguments of `import`; sets IMPORTED
+  local words answer
+  while true; do
+    ask_secret words "$1 (not shown while you type)"
+    install -m 600 -o voterpay -g voterpay /dev/null "$WORDS/words"
+    printf '%s' "$words" > "$WORDS/words"
+    words=
+    answer=$(as_user "$HOME_DIR/bin/voterpay" --config "$CONFIG" import --mnemonic-file "$WORDS/words" "${@:2}" || true)
+    shred -u "$WORDS/words"
+    IMPORTED=$(address_of <<< "$answer")
+    [ -n "$IMPORTED" ] && return 0
+    note "That did not work: $(problem_of <<< "$answer")"
+    yes_no "Try again" y || return 1
+  done
+}
+
+wallet() {
+  local answer address check number
+  if [ -e "$ETC/payout.key" ]; then
+    note "Your payout wallet is set up already and stays as it is."
+    return
+  fi
+  cat <<'T'
+
+  Voterpay pays from its own wallet, separate from your validator wallet. That way
+  only the money for a few payouts is on this machine.
+
+    1  Make a new payout wallet (recommended)
+    2  Use a wallet you already made for this
+T
+  ask answer "Your choice" 1
+  new_passphrase "$ETC/payout.pass"
+  if [ "$answer" = 2 ]; then
+    import_words "The 24 words of the payout wallet" || die "No payout wallet yet. Continue with: voterpay setup"
+    note "Payout address: $IMPORTED"
+    if ! yes_no "Is this the right address" y; then
+      rm "$ETC/payout.key"
+      die "Nothing was kept. Use the first account of the wallet, and start again with: voterpay setup"
+    fi
+    return
+  fi
+  answer=$(as_user "$HOME_DIR/bin/voterpay" --config "$CONFIG" new-wallet --mnemonic-out "$WORDS/new" || true)
+  address=$(address_of <<< "$answer")
+  [ -n "$address" ] || die "The wallet could not be made: $(problem_of <<< "$answer")"
+  {
+    printf '\n  Write these 24 words down on paper and keep them safe. They are shown only once.\n'
+    printf '  Without them you cannot get the money in this wallet back if this machine is lost.\n\n'
+    tr ' ' '\n' < "$WORDS/new" | awk '{printf "  %2d %-12s", NR, $0; if (NR % 4 == 0) print ""}'
+    printf '\n'
+  } > /dev/tty
+  number=$((RANDOM % 24 + 1))
+  check=$(tr ' ' '\n' < "$WORDS/new" | sed -n "${number}p")
+  while true; do
+    ask answer "To check: what is word $number"
+    [ "$answer" = "$check" ] && break
+    note "That is not word $number. Look at your paper once more."
+  done
+  shred -u "$WORDS/new"
+  note "Payout address: $address"
+}
+
+top_up() {
+  if [ -e "$ETC/topup.key" ]; then
+    note "Automatic top-up is on and stays as it is."
+    return
+  fi
+  cat <<'T'
+
+  You can fill the payout wallet yourself, or let Voterpay take what a payout needs from
+  your validator wallet. The second is hands-off, but it puts the key of your validator
+  wallet on this machine. Whoever breaks into this machine can then take its balance.
+T
+  yes_no "Top up automatically from your validator wallet" n || return 0
+  if [ -z "$VALIDATOR_ADDRESS" ]; then
+    note "Voterpay cannot see your validator's address yet. Run 'voterpay setup' again later for this."
+    return
+  fi
+  new_passphrase "$ETC/topup.pass"
+  save_setting top_up_key_file "$ETC/topup.key"
+  save_setting top_up_passphrase_file "$ETC/topup.pass"
+  if import_words "The 24 words of your validator wallet" --expect "$VALIDATOR_ADDRESS" --top-up; then
+    note "Automatic top-up is on."
+  else
+    save_setting top_up_key_file ""
+    save_setting top_up_passphrase_file ""
+    note "Automatic top-up stays off."
+  fi
+}
+
+telegram() {
+  local token chat
+  if [ -e "$ETC/telegram.env" ]; then
+    yes_no "Telegram messages are on. Change them" n || return 0
+  else
+    printf '\n'
+    yes_no "Get a Telegram message for each payout and for each problem" y || return 0
+  fi
+  cat <<'T'
+  Make a bot with @BotFather in Telegram and send your new bot a message.
+  @userinfobot tells you your own chat ID.
+T
+  while true; do
+    ask_secret token "Bot token (not shown while you type)"
+    ask chat "Chat ID" ""
+    if [[ ! "$token" =~ ^[0-9]+:[A-Za-z0-9_-]+$ || ! "$chat" =~ ^(-?[0-9]+|@[A-Za-z0-9_]+)$ ]]; then
+      note "That does not look like a bot token and a chat ID."
+    else
+      install -m 600 -o voterpay -g voterpay /dev/null "$ETC/telegram.env"
+      printf 'TELEGRAM_BOT_TOKEN=%s\nTELEGRAM_CHAT_ID=%s\nNOTIFY_PAID=yes\n' "$token" "$chat" > "$ETC/telegram.env"
+      if as_user "$HOME_DIR/bin/voterpay-notify" test 2> /dev/null; then
+        note "Look at Telegram: there is a test message."
+        return
+      fi
+      note "Telegram did not accept this. Did you send your bot a message first?"
+    fi
+    yes_no "Try again" y || { rm -f "$ETC/telegram.env"; note "Telegram messages stay off."; return 0; }
+  done
+}
+
+setup() {
+  local name relay indexer address hint
+  say "3/4 Your settings"
+  { : < /dev/tty; } 2> /dev/null || die "Voterpay is installed. Finish the setup in a terminal with: voterpay setup"
+  words_dir
+  network_files
+  ask_node relay "Address of your relay" "$(v=$(setting relay); echo "${v:-127.0.0.1:17669}")" /network/status
+  ask_node indexer "Address of your indexer" "$(v=$(setting indexer); echo "${v:-127.0.0.1:17670}")" /indexer/status
+  while true; do
+    ask name "Name of your validator" "$(setting validator)"
+    [ -n "$name" ] || continue
+    if VALIDATOR_ADDRESS=$(validator_address "$relay" "$name"); then
+      note "Found: $VALIDATOR_ADDRESS"
+      break
+    fi
+    VALIDATOR_ADDRESS=
+    note "The relay does not know a validator with the name $name."
+    yes_no "Use this name anyway" n && break
+  done
+  if [ ! -e "$CONFIG" ]; then
+    install -m 600 -o voterpay -g voterpay /dev/null "$CONFIG"
+    jq -n '{key_file: "/etc/voterpay/payout.key", passphrase_file: "/etc/voterpay/payout.pass",
+      crypto_dir: "/etc/voterpay/network", state_dir: "/var/lib/voterpay",
+      reserve: "1000000000000000000", confirm_timeout_seconds: 1500}' > "$CONFIG"
+  fi
+  save_setting validator "$name"
+  save_setting relay "$relay"
+  save_setting indexer "$indexer"
+  save_setting memo "$name reward share"
+  wallet
+  top_up
+  telegram
+
+  say "4/4 Switching the hourly payouts on"
+  systemctl enable --now voterpay.timer 2> /dev/null || die "The hourly timer could not be started."
+  touch "$ETC/.setup-done"
+  address=$(as_user "$HOME_DIR/bin/voterpay" --config "$CONFIG" address | address_of)
+  hint=
+  [ ! -e "$ETC/topup.key" ] || hint=", or leave that to the automatic top-up"
+  cat <<T
+
+  Done. Voterpay now looks every hour whether your voters are owed something.
+
+  Two things are left for you:
+
+  1. Announce your share. Send SHARE_DECLARE from your validator wallet and use this
+     as the payout address, NOT the address of your validator:
+
+     $address
+
+  2. Put some ROOT in that wallet for the first payouts$hint.
+
+  With a daily share, the first payout follows two to three days after your announcement.
+  Type 'voterpay' to see all commands, or 'voterpay status' to see how it is going.
+
+T
+}
+
+main() {
+  local action=install force=
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --setup) action=setup ;;
+      --update) action=update ;;
+      --force) force=yes ;;
+      *) die "Unknown option $1" ;;
+    esac
+    shift
+  done
+  [ "$(id -u)" -eq 0 ] || die "Run this as root, for example with sudo."
+  local installed
+  installed=$(cat "$HOME_DIR/VERSION" 2> /dev/null || true)
+  if [ "$action" = setup ]; then
+    [ -n "$installed" ] || die "Voterpay is not installed yet. Run the installer without --setup."
+    setup
+    return
+  fi
+  if [ "$installed" = "$VERSION" ] && [ -z "$force" ]; then
+    say "Voterpay $VERSION is installed already. That is the newest version."
+  else
+    prerequisites
+    build
+  fi
+  if [ -e "$ETC/.setup-done" ]; then
+    network_files
+    say "Voterpay is up to date. Your wallet and settings did not change."
+  elif [ "$action" = install ]; then
+    setup
+  else
+    say "Voterpay is up to date. Finish the setup with: voterpay setup"
+  fi
+}
+
+# The whole script is read before anything runs, so a broken download does nothing.
+main "$@"
