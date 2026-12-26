@@ -1,0 +1,18 @@
+{
+  "validator": "myvalidator",
+  "relay": "127.0.0.1:17669",
+  "indexer": "127.0.0.1:17670",
+  "crypto_dir": "/etc/voterpay/network",
+  "key_file": "/etc/voterpay/payout.key",
+  "passphrase_file": "/etc/voterpay/payout.pass",
+  "state_dir": "/var/lib/voterpay",
+  "memo": "myvalidator reward share",
+  "min_payout": "0",
+  "fee_percent": 100,
+  "max_outputs": 256,
+  "reserve": "1000000000000000000",
+  "confirm_timeout_seconds": 1500,
+  "runway_intervals": 3,
+  "deadline_warning_hours": 12,
+  "max_indexer_lag_blocks": 30
+}

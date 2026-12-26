@@ -1,0 +1,16 @@
+#!/bin/sh
+# Sends the findings of the last payout run to Telegram, once per distinct set of findings.
+# /etc/voterpay/alert.env holds TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID (mode 0600).
+set -eu
+. /etc/voterpay/alert.env
+report=/var/lib/voterpay/last-run.json
+seen=/var/lib/voterpay/last-alert.sha256
+[ -r "$report" ] || text="voterpay failed before it wrote a report: journalctl -u voterpay"
+if [ -r "$report" ]; then
+  text=$(jq -r '"payout " + .level + ": " + ([.findings[] | select(.level != "ok") | .text] | join(" | "))' "$report")
+fi
+sum=$(printf '%s' "$text" | sha256sum | cut -d' ' -f1)
+[ -r "$seen" ] && [ "$(cat "$seen")" = "$sum" ] && exit 0
+curl -fsS -m 20 "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
+  --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" --data-urlencode "text=${text}" >/dev/null
+printf '%s' "$sum" > "$seen"

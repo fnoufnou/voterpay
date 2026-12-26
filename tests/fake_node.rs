@@ -1,0 +1,580 @@
+//! Whole runs against an in-memory relay and indexer: the transfers are really signed and are
+//! decoded again by the fake relay, and the fake indexer measures them by the rules of
+//! `docs/spec/indexer.md` section 6.5 (receipt window, oldest interval first).
+
+use std::cell::RefCell;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use heartwood_crypto::transactions::Transaction;
+use heartwood_crypto::transactions::types::Operation;
+use heartwood_primitives::hex;
+use serde_json::{Value, json};
+use voterpay::Result;
+use voterpay::api::{Api, Transport};
+use voterpay::chain::{Chain, PayoutKey, signed_transfer, tx_rules};
+use voterpay::config::Config;
+use voterpay::journal::Journal;
+use voterpay::mnemonic;
+use voterpay::run::{Context, Level, Report, now_ms};
+
+const W0: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon art";
+const DAY: u64 = 86_400_000;
+const HOUR: u64 = 3_600_000;
+const ROOT: u128 = 1_000_000_000_000_000_000;
+const TIP: u64 = 500_000;
+
+#[derive(Clone)]
+struct Tx {
+    id: String,
+    sender: String,
+    nonce: u64,
+    fee: u128,
+    outputs: Vec<(String, u128)>,
+    height: u64,
+}
+
+struct Interval {
+    start: u64,
+    payout: String,
+    share: u32,
+    /// Expected share by voter.
+    voters: BTreeMap<String, u128>,
+    /// The payouts of the validator's blocks.
+    blocks: Vec<u128>,
+}
+
+struct Node {
+    chain: Chain,
+    zero_ms: u64,
+    epoch: u64,
+    days: u64,
+    tip: u64,
+    final_lag: u64,
+    validator: String,
+    intervals: Vec<Interval>,
+    /// Declarations: block time, share, payout address.
+    terms: Vec<(u64, u32, String)>,
+    balances: BTreeMap<String, u128>,
+    pool: Vec<Tx>,
+    ledger: Vec<Tx>,
+    /// Refuse transfers under this fee.
+    fee_floor: u128,
+    /// Refuse the transfer with this nonce with this code.
+    refuse: Option<(u64, &'static str)>,
+    /// The indexer claims that nothing was credited.
+    forgetful: bool,
+    submissions: usize,
+}
+
+impl Node {
+    fn time(&self, height: u64) -> u64 {
+        self.zero_ms + height * 8_000
+    }
+    fn block_id(height: u64) -> Value {
+        json!({ "index": height, "hash": format!("{height:064x}") })
+    }
+    fn confirmed(&self, address: &str) -> u64 {
+        self.ledger.iter().filter(|t| t.sender == address).map(|t| t.nonce).max().unwrap_or(0)
+    }
+    /// A block that includes every transaction of the pool whose nonce is next.
+    fn mine(&mut self) {
+        self.tip += 1;
+        self.pool.sort_by_key(|t| t.nonce);
+        for mut tx in std::mem::take(&mut self.pool) {
+            if tx.nonce != self.confirmed(&tx.sender) + 1 {
+                continue;
+            }
+            tx.height = self.tip;
+            let spent = tx.fee + tx.outputs.iter().map(|(_, v)| v).sum::<u128>();
+            *self.balances.get_mut(&tx.sender).unwrap() -= spent;
+            for (to, value) in &tx.outputs {
+                *self.balances.entry(to.clone()).or_default() += value;
+            }
+            self.ledger.push(tx);
+        }
+    }
+    fn end(&self, interval: &Interval) -> u64 {
+        interval.start + self.days * DAY
+    }
+    /// The credits by interval and voter of the payments up to `height`.
+    fn credits(&self, height: u64) -> BTreeMap<(u64, String), u128> {
+        let mut out: BTreeMap<(u64, String), u128> = BTreeMap::new();
+        for tx in self.ledger.iter().filter(|t| t.height <= height && !self.forgetful) {
+            let at = self.time(tx.height);
+            for (voter, amount) in &tx.outputs {
+                let mut left = *amount;
+                for i in &self.intervals {
+                    let end = self.end(i);
+                    if i.payout != tx.sender || !(end..end + self.days * DAY).contains(&at) {
+                        continue;
+                    }
+                    let expected = i.voters.get(voter).copied().unwrap_or(0);
+                    let credit = out.entry((i.start, voter.clone())).or_default();
+                    let part = left.min(expected - *credit);
+                    *credit += part;
+                    left -= part;
+                }
+            }
+        }
+        out
+    }
+    fn produced(&self) -> Vec<(u64, u128)> {
+        let mut out = Vec::new();
+        for i in &self.intervals {
+            for (n, payout) in i.blocks.iter().enumerate() {
+                out.push(((i.start - self.zero_ms).div_ceil(8_000) + n as u64 * 53, *payout));
+            }
+        }
+        out
+    }
+    fn page(request: &Value, key: &str, items: Vec<Value>) -> Value {
+        let offset = request["offset"].as_u64().unwrap_or(0) as usize;
+        let limit = request["limit"].as_u64().unwrap_or(100) as usize;
+        let next = (offset + limit < items.len()).then_some(offset + limit);
+        json!({ key: items.into_iter().skip(offset).take(limit).collect::<Vec<_>>(), "next_offset": next })
+    }
+    fn tx_row(tx: &Tx) -> Value {
+        json!({ "block_identifier": Node::block_id(tx.height), "transaction": {
+            "transaction_identifier": { "hash": tx.id },
+            "metadata": { "sender": tx.sender, "nonce": tx.nonce.to_string() } } })
+    }
+
+    fn answer(&mut self, route: &str, q: &Value) -> (u16, Value) {
+        let ok = |v: Value| (200, v);
+        let address = q.pointer("/account_identifier/address").and_then(Value::as_str).unwrap_or("").to_owned();
+        match route {
+            "/network/status" => ok(json!({
+                "current_block_identifier": Node::block_id(self.tip), "current_block_timestamp": self.time(self.tip),
+                "sync_status": { "synced": true },
+                "metadata": { "finalized_height": self.tip - self.final_lag, "chain_id": self.chain.chain_id() } })),
+            "/indexer/status" => ok(json!({ "state": "following", "chain_id": self.chain.chain_id(),
+                "genesis_hash": self.chain.genesis_hash(), "indexed_block_identifier": Node::block_id(self.tip) })),
+            "/block" => {
+                let index = q["block_identifier"]["index"].as_u64().unwrap();
+                let mine = self.produced().into_iter().find(|(h, _)| *h == index);
+                ok(json!({ "block": { "block_identifier": Node::block_id(index), "timestamp": self.time(index), "metadata": {
+                    "producer": if mine.is_some() { self.validator.clone() } else { "tice1other".to_owned() },
+                    "forger_payout": mine.map_or(ROOT, |m| m.1).to_string() } } }))
+            }
+            "/account/details" => {
+                let nonce = self.confirmed(&address);
+                let pooled = self.pool.iter().filter(|t| t.sender == address).map(|t| t.nonce).max().unwrap_or(nonce);
+                ok(json!({ "nonce": nonce.to_string(), "mempool_nonce": pooled.to_string() }))
+            }
+            "/account/balance" => ok(json!({ "balances": [{ "value": self.balances.get(&address).copied().unwrap_or(0).to_string(),
+                "currency": { "symbol": "ROOT" } }] })),
+            "/validator/list" => {
+                let latest = self.terms.last().map(|(at, share, payout)| json!({ "share_basis_points": share, "interval_days": self.days,
+                    "payout_address": payout, "change_height": (at - self.zero_ms) / 8_000 }));
+                ok(Node::page(q, "validators", vec![json!({ "name": "myvalidator", "address": self.validator, "status": "active",
+                    "registration_height": 1, "terms": latest })]))
+            }
+            "/validator/terms" => {
+                let rows = self.terms.iter().map(|(at, _, payout)| json!({ "payout_address": payout,
+                    "effective_from_ms": voterpay::plan::effective_from_ms(self.epoch, *at, self.days as u32) })).collect();
+                ok(Node::page(q, "terms", rows))
+            }
+            "/validator/sharing" => {
+                let height = q["block_identifier"]["index"].as_u64().unwrap();
+                let (at, credits) = (self.time(height), self.credits(height));
+                let mut rows = Vec::new();
+                for i in self.intervals.iter().rev().filter(|i| self.end(i) <= at) {
+                    let expected: u128 = i.voters.values().sum();
+                    let credited: u128 = credits.iter().filter(|((s, _), _)| *s == i.start).map(|(_, v)| v).sum();
+                    let closed = self.end(i) + self.days * DAY <= at;
+                    let mut row = json!({ "state": if closed { "closed" } else { "settling" }, "start_ms": i.start,
+                        "start_seconds": (i.start - self.epoch) / 1000, "end_ms": self.end(i),
+                        "terms": { "payout_address": i.payout, "share_basis_points": i.share, "interval_days": self.days },
+                        "owed": expected.to_string(), "expected": expected.to_string(), "credited": credited.to_string(),
+                        "shortfall": (expected - credited).to_string() });
+                    if let Some(voter) = q["voter"].as_str() {
+                        row["voter"] = json!({ "expected": i.voters.get(voter).copied().unwrap_or(0).to_string(),
+                            "credited": credits.get(&(i.start, voter.to_owned())).copied().unwrap_or(0).to_string() });
+                    }
+                    rows.push(row);
+                }
+                ok(Node::page(q, "intervals", rows))
+            }
+            "/search/blocks" => {
+                let (from, to) = (q["min_time_ms"].as_u64().unwrap(), q["max_time_ms"].as_u64().unwrap());
+                let rows = self.produced().iter().filter(|(h, _)| (from..=to).contains(&self.time(*h)))
+                    .map(|(h, _)| json!({ "block_identifier": Node::block_id(*h) })).collect();
+                ok(Node::page(q, "blocks", rows))
+            }
+            "/search/votes" => {
+                let mut voters: Vec<&String> = self.intervals.iter().flat_map(|i| i.voters.keys()).collect();
+                voters.sort();
+                voters.dedup();
+                let rows = voters.into_iter().filter(|v| q["voter"].as_str().is_none_or(|w| w == *v))
+                    .map(|v| json!({ "voter": v, "timestamp": self.epoch, "votes": [{ "validator": "myvalidator" }] })).collect();
+                ok(Node::page(q, "votes", rows))
+            }
+            "/search/transactions" => {
+                let id = q.pointer("/transaction_identifier/hash").and_then(Value::as_str);
+                let rows = self.ledger.iter().rev()
+                    .filter(|t| id.map_or(t.sender == address || t.outputs.iter().any(|(a, _)| *a == address), |id| t.id == id))
+                    .map(Node::tx_row).collect();
+                ok(Node::page(q, "transactions", rows))
+            }
+            "/mempool/transaction" => {
+                let id = q.pointer("/transaction_identifier/hash").and_then(Value::as_str).unwrap();
+                if self.pool.iter().any(|t| t.id == id) {
+                    ok(json!({}))
+                } else {
+                    (500, json!({ "message": "transaction_not_found", "retriable": false }))
+                }
+            }
+            "/transaction/submit" => {
+                self.submissions += 1;
+                let mut invalid = Vec::new();
+                for (index, item) in q["transactions"].as_array().unwrap().iter().enumerate() {
+                    let bytes = hex::decode(item["signed_transaction"].as_str().unwrap()).unwrap();
+                    let params = self.chain.params(u32::try_from(self.tip + 1).unwrap());
+                    let tx = Transaction::<Operation>::decode(&bytes, &tx_rules(params)).expect("a transaction the network reads");
+                    let Operation::Transfer(transfer) = &tx.unsigned().operation else { panic!("only transfers are sent") };
+                    let hrp = self.chain.hrp();
+                    let text = |a| heartwood_primitives::Address::from_bytes(a).to_text(hrp);
+                    let tx = Tx {
+                        id: tx.id().to_hex(),
+                        sender: text(tx.unsigned().sender),
+                        nonce: tx.unsigned().nonce,
+                        fee: tx.unsigned().fee,
+                        outputs: transfer.lines.iter().map(|l| (text(l.recipient), l.amount)).collect(),
+                        height: 0,
+                    };
+                    let next = self.pool.iter().filter(|t| t.sender == tx.sender).map(|t| t.nonce).max().unwrap_or(self.confirmed(&tx.sender)) + 1;
+                    let code = if self.ledger.iter().any(|t| t.id == tx.id) {
+                        "already_confirmed"
+                    } else if self.pool.iter().any(|t| t.id == tx.id) {
+                        "already_in_pool"
+                    } else if tx.fee < self.fee_floor {
+                        "fee_too_low"
+                    } else if let Some((_, code)) = self.refuse.filter(|(nonce, _)| *nonce == tx.nonce) {
+                        code
+                    } else if tx.nonce != next {
+                        "bad_nonce"
+                    } else {
+                        self.pool.push(tx);
+                        continue;
+                    };
+                    invalid.push(json!({ "index": index, "error": { "details": { "refusal": code } } }));
+                }
+                (if invalid.is_empty() { 200 } else { 422 }, json!({ "accepted": [], "excess": [], "invalid": invalid }))
+            }
+            other => (404, json!({ "message": format!("route_not_found {other}") })),
+        }
+    }
+}
+
+struct Wire(RefCell<Node>);
+
+impl Transport for Wire {
+    fn post(&self, route: &str, body: &str) -> Result<(u16, String)> {
+        let (status, answer) = self.0.borrow_mut().answer(route, &serde_json::from_str(body).unwrap());
+        Ok((status, answer.to_string()))
+    }
+}
+
+struct World {
+    wire: Wire,
+    chain: Chain,
+    config: Config,
+    key: PayoutKey,
+    our: String,
+    dir: PathBuf,
+}
+
+fn load_chain() -> Chain {
+    Chain::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/testnet")).unwrap()
+}
+
+fn account(chain: &Chain, index: u32) -> String {
+    mnemonic::account(W0, index).1.to_text(chain.hrp())
+}
+
+fn voter(chain: &Chain, n: usize) -> String {
+    let mut bytes = [7u8; 32];
+    bytes[..8].copy_from_slice(&(n as u64).to_be_bytes());
+    heartwood_primitives::Address::from_bytes(bytes).to_text(chain.hrp())
+}
+
+impl World {
+    /// `count` voters and one interval of `days` days that ended `age` ms ago.
+    fn new(name: &str, count: usize, days: u64, age: u64) -> World {
+        let chain = load_chain();
+        let key = PayoutKey::from_secret(mnemonic::account(W0, 1).0);
+        let our = key.address.to_text(chain.hrp());
+        let now = now_ms() / 1000 * 1000;
+        let zero_ms = now - TIP * 8_000;
+        let end = now - age;
+        let epoch = end - 3 * days * DAY;
+        let interval = |start: u64| Interval {
+            start,
+            payout: our.clone(),
+            share: 5_000,
+            voters: (0..count).map(|n| (voter(&chain, n), ROOT / 1000 + n as u128)).collect(),
+            blocks: Vec::new(),
+        };
+        let mut intervals = vec![interval(end - days * DAY)];
+        for i in &mut intervals {
+            // 203 blocks a day, whose declared half is exactly what the voters are owed.
+            let owed: u128 = i.voters.values().sum();
+            let blocks = 203 * days as u128;
+            i.blocks = vec![owed * 2 / blocks; blocks as usize];
+            i.blocks[0] += owed * 2 - i.blocks.iter().sum::<u128>();
+        }
+        let dir = std::env::temp_dir().join(format!("voterpay-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = Config::parse(&json!({ "validator": "myvalidator", "relay": "127.0.0.1:1", "indexer": "127.0.0.1:2",
+            "crypto_dir": "/none", "key_file": "/none", "passphrase_file": "/none", "state_dir": dir.to_str().unwrap(),
+            "confirm_timeout_seconds": 0, "runway_intervals": 0 }).to_string()).unwrap();
+        let node = Node {
+            chain: load_chain(), zero_ms, epoch, days, tip: TIP, final_lag: 0, validator: account(&chain, 0), intervals,
+            terms: vec![(epoch - 2 * DAY, 5_000, our.clone())],
+            balances: BTreeMap::from([(our.clone(), 1_000 * ROOT)]),
+            pool: Vec::new(), ledger: Vec::new(), fee_floor: 0, refuse: None, forgetful: false, submissions: 0,
+        };
+        World { wire: Wire(RefCell::new(node)), chain, config, key, our, dir }
+    }
+    fn api(&self) -> Api<'_> {
+        let mut api = Api::new(&self.wire, &self.chain.name);
+        api.sleep = |_: Duration| {};
+        api
+    }
+    fn act(&self, f: impl FnOnce(&Context<'_>, &Journal, &mut Report) -> Result<()>) -> Report {
+        let ctx = Context { config: &self.config, chain: &self.chain, relay: self.api(), indexer: self.api() };
+        let mut report = Report::default();
+        let journal = Journal::open(&self.config.state_dir).unwrap();
+        if let Err(error) = f(&ctx, &journal, &mut report) {
+            report.add(Level::Critical, error.0);
+        }
+        report
+    }
+    fn run(&self) -> Report {
+        self.act(|ctx, journal, report| ctx.run(journal, &self.key, report))
+    }
+    fn mine(&self) {
+        self.wire.0.borrow_mut().mine();
+    }
+    fn pending(&self) -> bool {
+        self.dir.join("pending.json").exists()
+    }
+    /// What each voter holds, against what it was owed over all intervals.
+    fn assert_paid_once(&self) {
+        let node = self.wire.0.borrow();
+        let mut owed: BTreeMap<&String, u128> = BTreeMap::new();
+        for (voter, amount) in node.intervals.iter().flat_map(|i| &i.voters) {
+            *owed.entry(voter).or_default() += amount;
+        }
+        for (voter, amount) in owed {
+            assert_eq!(node.balances.get(voter).copied().unwrap_or(0), amount, "{voter}");
+        }
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[track_caller]
+fn has(report: &Report, level: Level, text: &str) {
+    assert!(report.findings().iter().any(|(l, t)| *l == level && t.contains(text)), "no {level:?} {text:?} in {:?}", report.findings());
+}
+
+#[test]
+fn six_hundred_voters_are_paid_exactly_once_in_three_transfers() {
+    let w = World::new("many", 600, 1, 2 * HOUR);
+    let first = w.run();
+    assert_eq!(first.level(), Level::Ok, "{:?}", first.findings());
+    assert!(w.pending());
+    w.mine();
+    has(&w.run(), Level::Ok, "batch of 3 paid and final");
+    assert!(!w.pending());
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+    let sizes: Vec<usize> = w.wire.0.borrow().ledger.iter().map(|t| t.outputs.len()).collect();
+    assert_eq!(sizes, [256, 256, 88]);
+}
+
+#[test]
+fn a_weekly_interval_is_paid() {
+    let w = World::new("weekly", 3, 7, 2 * HOUR);
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_block_that_is_not_final_keeps_the_batch_open() {
+    let w = World::new("final", 3, 1, 2 * HOUR);
+    w.run();
+    w.wire.0.borrow_mut().final_lag = 2;
+    w.mine();
+    has(&w.run(), Level::Ok, "1 of 1 transactions not yet in a final block");
+    w.mine();
+    w.mine();
+    has(&w.run(), Level::Ok, "paid and final");
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_dropped_pool_is_filled_again_with_the_same_transfers() {
+    let w = World::new("dropped", 300, 1, 2 * HOUR);
+    w.run();
+    let before: Vec<String> = w.wire.0.borrow().pool.iter().map(|t| t.id.clone()).collect();
+    w.wire.0.borrow_mut().pool.clear();
+    w.run();
+    let after: Vec<String> = w.wire.0.borrow().pool.iter().map(|t| t.id.clone()).collect();
+    assert_eq!(before, after);
+    w.mine();
+    w.run();
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_half_paid_batch_is_signed_again_and_completed() {
+    // The first transfer is in the chain, the second is refused for good: the case that had no way out.
+    let w = World::new("resign", 300, 1, 2 * HOUR);
+    w.wire.0.borrow_mut().refuse = Some((2, "fee_too_low"));
+    has(&w.run(), Level::Critical, "run `resign`");
+    w.mine();
+    has(&w.run(), Level::Critical, "nonce 2: fee_too_low");
+    has(&w.act(|ctx, j, r| ctx.abandon(j, &w.our, r)), Level::Critical, "can still be included");
+    w.wire.0.borrow_mut().refuse = None;
+    // Signing again under the same fee gives the same transfer; at a higher fee a new id.
+    let mut dearer = w.config.clone();
+    dearer.fee_percent = 150;
+    let old_id = std::fs::read_to_string(w.dir.join("pending.json")).unwrap();
+    let ctx = Context { config: &dearer, chain: &w.chain, relay: w.api(), indexer: w.api() };
+    let mut report = Report::default();
+    ctx.resign(&Journal::open(&w.dir).unwrap(), &w.key, &mut report).unwrap();
+    has(&report, Level::Ok, "signed again with nonce(s) [2]");
+    assert_ne!(old_id, std::fs::read_to_string(w.dir.join("pending.json")).unwrap());
+    w.mine();
+    has(&w.run(), Level::Ok, "batch of 2 paid and final");
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn the_first_signing_counts_when_it_is_included_after_all() {
+    let w = World::new("former", 3, 1, 2 * HOUR);
+    w.run();
+    // The transfer sits in another node's pool while this relay lost it.
+    let first = std::mem::take(&mut w.wire.0.borrow_mut().pool);
+    let mut dearer = w.config.clone();
+    dearer.fee_percent = 150;
+    let ctx = Context { config: &dearer, chain: &w.chain, relay: w.api(), indexer: w.api() };
+    ctx.resign(&Journal::open(&w.dir).unwrap(), &w.key, &mut Report::default()).unwrap();
+    assert_ne!(w.wire.0.borrow().pool[0].id, first[0].id);
+    w.wire.0.borrow_mut().pool = first;
+    w.mine();
+    has(&w.run(), Level::Ok, "paid and final");
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_nonce_used_by_another_transaction_is_abandoned_and_paid_in_a_new_batch() {
+    let w = World::new("foreign", 300, 1, 2 * HOUR);
+    w.run();
+    // Another program pays with the same key: the nonce 2 is gone.
+    let to = w.chain.address(&account(&w.chain, 5)).unwrap();
+    let foreign = signed_transfer(&w.chain, TIP as u32, &w.key, 2, &[(to, 7)], "", 100).unwrap();
+    {
+        let mut node = w.wire.0.borrow_mut();
+        node.pool.retain(|t| t.nonce == 1);
+        node.pool.push(Tx { id: foreign.id, sender: w.our.clone(), nonce: 2, fee: foreign.fee, outputs: vec![(account(&w.chain, 5), 7)], height: 0 });
+        node.mine();
+    }
+    let report = w.run();
+    has(&report, Level::Critical, "which this tool did not make");
+    has(&w.act(|ctx, j, r| ctx.abandon(j, &w.our, r)), Level::Warn, "was closed");
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn an_indexer_that_claims_too_much_is_not_paid() {
+    let w = World::new("inflated", 3, 1, 2 * HOUR);
+    *w.wire.0.borrow_mut().intervals[0].voters.get_mut(&voter(&w.chain, 1)).unwrap() += 1;
+    has(&w.run(), Level::Critical, "nothing is paid. Check the indexer");
+    assert_eq!(w.wire.0.borrow().submissions, 0);
+}
+
+#[test]
+fn an_indexer_that_forgets_the_payments_is_not_paid_twice() {
+    let w = World::new("forgetful", 3, 1, 2 * HOUR);
+    w.run();
+    w.mine();
+    w.wire.0.borrow_mut().forgetful = true;
+    has(&w.run(), Level::Critical, "paid before");
+    assert_eq!(w.wire.0.borrow().ledger.len(), 1);
+    assert!(w.wire.0.borrow().pool.is_empty());
+}
+
+#[test]
+fn terms_that_differ_from_the_relays_and_a_batch_above_the_maximum_are_not_paid() {
+    let mut w = World::new("terms", 3, 1, 2 * HOUR);
+    w.wire.0.borrow_mut().terms[0].1 = 4_000;
+    has(&w.run(), Level::Critical, "not those of the relay");
+    w.wire.0.borrow_mut().terms[0].1 = 5_000;
+    w.config.max_batch = Some(1);
+    has(&w.run(), Level::Critical, "above max_batch");
+    assert_eq!(w.wire.0.borrow().submissions, 0);
+}
+
+#[test]
+fn a_wrong_payout_address_is_reported_before_the_first_payment_day() {
+    let mut w = World::new("address", 3, 1, 2 * HOUR);
+    let other = account(&w.chain, 0);
+    let now = now_ms();
+    w.wire.0.borrow_mut().terms.push((now - HOUR, 5_000, other.clone()));
+    has(&w.act(|ctx, _, r| { let at = ctx.health(r)?; ctx.check(&w.our, &at, None, r) }), Level::Critical, "Send a new SHARE_DECLARE");
+    w.config.other_payout_addresses.push(other);
+    let quiet = w.act(|ctx, _, r| { let at = ctx.health(r)?; ctx.check(&w.our, &at, None, r) });
+    assert_eq!(quiet.level(), Level::Ok, "{:?}", quiet.findings());
+    w.wire.0.borrow_mut().terms.clear();
+    has(&w.act(|ctx, _, r| { let at = ctx.health(r)?; ctx.check(&w.our, &at, None, r) }), Level::Warn, "has not declared");
+}
+
+#[test]
+fn a_final_shortfall_alarms_until_it_is_acknowledged() {
+    // The interval ended 25 hours ago, so its window is over.
+    let w = World::new("closed", 3, 1, 25 * HOUR);
+    has(&w.run(), Level::Critical, "was not paid in full");
+    w.act(|ctx, j, r| { let at = ctx.health(r)?; ctx.acknowledge(j, &at, r) });
+    assert_eq!(w.run().level(), Level::Ok);
+    // A larger shortfall is news again.
+    *w.wire.0.borrow_mut().intervals[0].voters.get_mut(&voter(&w.chain, 1)).unwrap() += 1;
+    has(&w.run(), Level::Critical, "was not paid in full");
+}
+
+#[test]
+fn amounts_under_the_minimum_raise_no_alarm() {
+    let mut w = World::new("minimum", 3, 1, 23 * HOUR);
+    w.config.min_payout = ROOT / 1000 + 1;
+    w.run();
+    w.mine();
+    has(&w.run(), Level::Ok, "under min_payout");
+    // Two hours later the window is over.
+    w.wire.0.borrow_mut().tip += 2 * 450;
+    let after = w.run();
+    assert_eq!(after.level(), Level::Ok, "{:?}", after.findings());
+}
+
+#[test]
+fn a_short_balance_pays_nobody() {
+    let w = World::new("balance", 3, 1, 2 * HOUR);
+    w.wire.0.borrow_mut().balances.insert(w.our.clone(), 5);
+    has(&w.run(), Level::Critical, "Top it up");
+    assert_eq!(w.wire.0.borrow().submissions, 0);
+    assert!(!w.pending());
+}

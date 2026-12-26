@@ -1,0 +1,16 @@
+voterpay
+
+Derived from Heartwood Core, originally developed by Mono Labs R&D LLC.
+https://github.com/iceroot-network/heartwood-core
+
+voterpay is a separate, modified work. Mono Labs R&D LLC does not endorse,
+sponsor or approve it. The names IceRoot and Heartwood are used only to say
+which network and software this tool works with.
+
+The function `tx_rules` in src/chain.rs is adapted from the transaction
+generator of Heartwood Core (AGPL-3.0-only). The files in
+tests/fixtures/testnet/ are copies of the public testnet definition of
+Heartwood Core. The crates heartwood-crypto, heartwood-primitives and
+heartwood-keystore are used under Apache-2.0.
+
+src/bip39-english.txt is the English word list of BIP-39.
