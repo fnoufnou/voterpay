@@ -34,7 +34,7 @@ case "${EXIT_STATUS:-0}" in
     ;;
 esac
 
-paid=$(jq -r '[.findings[] | select(.level == "ok" and (.text | test("paid and final"))) | .text] | join("\n")' "$report")
+paid=$(jq -r '[.findings[] | select(.level == "ok" and (.text | test("paid and final|to your vault"))) | .text] | join("\n")' "$report")
 if [ -n "$paid" ] && [ "${NOTIFY_PAID:-yes}" != no ]; then
   send "Voterpay for $name: $paid"
 fi

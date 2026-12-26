@@ -183,7 +183,11 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
                 json!(owed.payments.iter().map(|(a, v)| json!([a, v.to_string()])).collect::<Vec<_>>()),
             );
             ctx.verify(&owed, &BTreeMap::new(), report)?;
-            ctx.check(&our, &at, Some(&owed), report)
+            ctx.check(&our, &at, Some(&owed), report)?;
+            if config.vault_address.is_some() && config.key_file.exists() && owed.payments.is_empty() {
+                ctx.to_vault(None, &open_key()?, &our, &at, &owed, report)?;
+            }
+            Ok(())
         }
         Command::Check => {
             let our = open_key()?.address.to_text(chain.hrp());

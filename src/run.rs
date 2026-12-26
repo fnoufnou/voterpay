@@ -106,6 +106,7 @@ impl Report {
             ("Voters to pay", self.facts.get("payments").and_then(Value::as_array).map(|p| p.len().to_string())),
             ("Payout balance", amount("payout_balance")),
             ("Top-up balance", amount("top_up_balance")),
+            ("Ready for your vault", amount("vault_next")),
         ];
         for (name, value) in lines {
             if let Some(value) = value {
@@ -597,7 +598,133 @@ impl Context<'_> {
                 report.add(Level::Critical, error.0);
             }
         }
-        self.check(&our, &at, Some(&owed), report)
+        self.check(&our, &at, Some(&owed), report)?;
+        if self.config.vault_address.is_some() && owed.payments.is_empty() {
+            self.to_vault(Some(journal), key, &our, &at, &owed, report)?;
+        }
+        Ok(())
+    }
+
+    /// Once a day, when the voters are paid: send what is left in the validator account to the
+    /// vault. The voters' part of the running interval stays, because the next payout needs it.
+    /// Without a `journal` it only reports what it would send now.
+    pub fn to_vault(
+        &self,
+        journal: Option<&Journal>,
+        key: &PayoutKey,
+        our: &str,
+        at: &Block,
+        owed: &Owed,
+        report: &mut Report,
+    ) -> Result<()> {
+        const DAY: u64 = 86_400_000;
+        const LEAST: u128 = 1_000_000_000_000_000_000;
+        let Some(vault) = &self.config.vault_address else { return Ok(()) };
+        let to = self.chain.address(vault).map_err(|e| Error(format!("vault_address: {}", e.0)))?;
+        let top_up_key = match (&self.config.top_up_key_file, &self.config.top_up_passphrase_file) {
+            (Some(file), Some(passphrase)) => Some(PayoutKey::open(file, passphrase)?),
+            _ => None,
+        };
+        let source = top_up_key.as_ref().unwrap_or(key);
+        let from = source.address.to_text(self.chain.hrp());
+        if *vault == from || *vault == our {
+            return err("vault_address must be another wallet than the one that Voterpay pays from");
+        }
+        let declared = self.indexer.terms(&self.config.validator)?;
+        let intervals = self.intervals(at)?;
+        // The running interval starts where the last one ended, or where the first terms begin.
+        let start = intervals
+            .iter()
+            .map(|i| i.end_ms)
+            .max()
+            .or_else(|| declared.iter().map(|d| d.effective_from_ms).min())
+            .unwrap_or(0);
+        let day = at.timestamp_ms.saturating_sub(start % DAY) / DAY;
+        if journal.and_then(Journal::vault_day).is_some_and(|last| last >= day) {
+            return Ok(());
+        }
+        // Money that voters still wait for, from whatever address, is not left over.
+        let waiting = !owed.missing.is_empty()
+            || owed.foreign.iter().any(|i| i.shortfall() > 0)
+            || plan::wrong_addresses(our, &declared, now_ms())
+                .iter()
+                .any(|w| !self.config.other_payout_addresses.contains(&w.payout_address));
+        if waiting {
+            report.add(Level::Ok, "nothing goes to the vault while voters are not paid in full");
+            return Ok(());
+        }
+        // The balance is read before the blocks, so that no reward in it is missed below.
+        let tip = self.relay.status()?.tip;
+        let account = self.relay.account(&from)?;
+        if account.mempool_nonce != account.nonce {
+            return Ok(());
+        }
+        let level = self.relay.status()?.tip.index;
+        if self.indexer.status()?.tip.index < level {
+            report.add(Level::Ok, "the vault gets its part in the next run, when the indexer is up to date");
+            return Ok(());
+        }
+        let share = plan::highest_share(&declared, start, tip.timestamp_ms.max(start));
+        let mut pool: u128 = 0;
+        if share > 0 {
+            for height in self.indexer.produced(&self.config.validator, start, tip.timestamp_ms.saturating_add(DAY))? {
+                pool = pool.saturating_add(self.relay.produced_block(height)?.forger_payout);
+            }
+        }
+        let own = if top_up_key.is_some() { 0 } else { self.config.reserve };
+        let keep = plan::share_of(pool, share)?.saturating_add(self.config.vault_keep.max(own));
+        let height = self.next_height()?;
+        let sign = |amount: u128| {
+            signed_transfer(
+                self.chain,
+                height,
+                source,
+                account.nonce + 1,
+                &[(to, amount)],
+                "to the vault",
+                self.config.fee_percent,
+            )
+        };
+        let left = account.balance.saturating_sub(keep);
+        if left < LEAST {
+            return Ok(());
+        }
+        // The fee does not depend on the amount, which has a fixed width.
+        let amount = left.saturating_sub(sign(left)?.fee);
+        let signed = sign(amount)?;
+        if amount == 0 || amount.saturating_add(signed.fee) > left {
+            return Ok(());
+        }
+        let Some(journal) = journal else {
+            report.fact("vault_next", json!(amount.to_string()));
+            return Ok(());
+        };
+        let entry = Entry {
+            id: signed.id.clone(),
+            nonce: signed.nonce,
+            fee: signed.fee,
+            hex: hex::encode(&signed.bytes),
+            outputs: Vec::new(),
+            included_at: None,
+            former: Vec::new(),
+        };
+        if let Some((_, code)) = self.submit(&[&entry])?.first() {
+            report.add(
+                Level::Warn,
+                format!("the relay refused the transfer to the vault: {code}. The next run tries again"),
+            );
+            return Ok(());
+        }
+        journal.save_vault(day, amount, &signed.id)?;
+        report.fact(
+            "vault",
+            json!({ "to": vault, "amount": amount.to_string(), "kept": keep.to_string(), "id": signed.id }),
+        );
+        report.add(
+            Level::Ok,
+            format!("sent {} to your vault; {} stays for the next payout", root(amount), root(account.balance - left)),
+        );
+        Ok(())
     }
 
     /// After a rise of the fee floor the relay refuses the batch for good, and nothing but a new
@@ -871,7 +998,11 @@ impl Context<'_> {
             report.fact("top_up_balance", json!(source_balance.to_string()));
             balance = balance.saturating_add(source_balance);
         }
-        if largest > 0 && balance < largest.saturating_mul(u128::from(self.config.runway_intervals)) {
+        // With a vault the wallet is emptied every day on purpose, and the rewards fill it again.
+        if self.config.vault_address.is_none()
+            && largest > 0
+            && balance < largest.saturating_mul(u128::from(self.config.runway_intervals))
+        {
             report.add(
                 Level::Warn,
                 format!(

@@ -255,6 +255,17 @@ impl Journal {
         self.write_atomic("accepted-shortfalls.json", &Value::Array(list).to_string())
     }
 
+    /// The day of the last transfer to the vault (see [`crate::run::Context::to_vault`]).
+    pub fn vault_day(&self) -> Option<u64> {
+        let text = fs::read_to_string(self.dir.join("last-vault.json")).ok()?;
+        serde_json::from_str::<Value>(&text).ok()?.get("day")?.as_u64()
+    }
+
+    /// Record a transfer to the vault.
+    pub fn save_vault(&self, day: u64, amount: u128, id: &str) -> Result<()> {
+        self.write_atomic("last-vault.json", &json!({ "day": day, "amount": amount.to_string(), "id": id }).to_string())
+    }
+
     /// Close the batch in flight although not all of it was paid (an operator's decision, after
     /// checking that the rest can never be included). The transactions that were paid go to the
     /// record; what they paid for each interval is not known, so the record does not claim it.

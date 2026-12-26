@@ -397,6 +397,8 @@ impl<'a> Api<'a> {
             for item in &list {
                 out.push(Terms {
                     payout_address: text(item.get("payout_address"), "payout address")?.to_owned(),
+                    share_basis_points: u32::try_from(number(item.get("share_basis_points"), "share")?)
+                        .map_err(fail("share"))?,
                     effective_from_ms: number(item.get("effective_from_ms"), "effective_from_ms")?,
                 });
             }

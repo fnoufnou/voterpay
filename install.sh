@@ -13,7 +13,7 @@
 # VOTERPAY_SOURCE=/path/to/voterpay installs from a local copy instead of GitHub.
 set -euo pipefail
 
-VERSION=0.1.0-beta.3
+VERSION=0.1.0-beta.4
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay
@@ -196,6 +196,7 @@ new_passphrase() { # file; the key files are encrypted with it
   head -c 32 /dev/urandom | base64 | tr -d '\n' > "$1"
 }
 address_of() { jq -r '.facts.address // empty'; }
+wallet_address() { as_user "$HOME_DIR/bin/voterpay" --config "$CONFIG" address | address_of; }
 problem_of() { jq -r '[.findings[].text] | join(" ")'; }
 
 # A private place in memory for the 24 words; it is wiped when the script ends.
@@ -324,6 +325,52 @@ T
   fi
 }
 
+vault() {
+  local answer known
+  # Voterpay can only move money out of the validator wallet when it has the key of that wallet.
+  if [ "$(setting shared_wallet)" != true ] && [ ! -e "$ETC/topup.key" ]; then
+    return 0
+  fi
+  known=$(setting vault_address)
+  if [ -n "$known" ]; then
+    note "What is left goes to your vault: $known"
+    yes_no "Change that" n || return 0
+  else
+    cat <<'T'
+
+  Voterpay can send what is left in your validator wallet to another wallet of yours, once
+  a day, after your voters are paid. That is your vault. You only give its address, and its
+  key stays with you. The whole balance goes there, so also money you put in yourself.
+T
+    yes_no "Use a vault" y || return 0
+  fi
+  while true; do
+    ask answer "Address of your vault (or 'off' for no vault)"
+    if [ "$answer" = off ]; then
+      save_setting vault_address ""
+      note "Voterpay leaves the rest in your validator wallet."
+      return
+    fi
+    if [ "$answer" = "$VALIDATOR_ADDRESS" ] || [ "$answer" = "$(wallet_address)" ]; then
+      note "That is a wallet that Voterpay pays from. Your vault must be another one."
+      continue
+    fi
+    known=$(api "$RELAY" /account/details "$(jq -nc --arg a "$answer" '{account_identifier: {address: $a}}')" |
+      jq -r '.exists' || true)
+    case "$known" in
+      true) note "This wallet exists on the network." ;;
+      false) note "This address is valid, but nobody has used it yet. Check it extra carefully." ;;
+      *) note "The relay does not accept this address."; continue ;;
+    esac
+    note "$answer"
+    if yes_no "Is this the right address" y; then
+      save_setting vault_address "$answer"
+      note "Your vault is set."
+      return
+    fi
+  done
+}
+
 telegram() {
   local token chat
   if [ -e "$ETC/telegram.env" ]; then
@@ -386,12 +433,13 @@ setup() {
   save_setting memo "$name reward share"
   wallet
   top_up
+  vault
   telegram
 
   say "4/4 Switching the hourly payouts on"
   systemctl enable --now voterpay.timer 2> /dev/null || die "The hourly timer could not be started."
   touch "$ETC/.setup-done"
-  address=$(as_user "$HOME_DIR/bin/voterpay" --config "$CONFIG" address | address_of)
+  address=$(wallet_address)
   cat <<'T'
 
   Done. Voterpay now looks every hour whether your voters are owed something.

@@ -86,6 +86,11 @@ pub struct Config {
     /// transaction of the owner is then normal: a run waits for it, and closes a batch that lost
     /// its nonce to it without help.
     pub shared_wallet: bool,
+    /// Optional: the address that gets what is left in the validator account once a day, after the
+    /// voters are paid. It needs a key of that account: `shared_wallet` or `top_up_key_file`.
+    pub vault_address: Option<String>,
+    /// ROOT that stays in the validator account, on top of the voters' part of the running interval.
+    pub vault_keep: u128,
     /// Optional: payout addresses of other declarations that the operator pays from elsewhere,
     /// such as the old address during a change of payout address. They raise no finding.
     pub other_payout_addresses: Vec<String>,
@@ -124,6 +129,8 @@ impl Config {
             "top_up_extra",
             "max_batch",
             "shared_wallet",
+            "vault_address",
+            "vault_keep",
             "other_payout_addresses",
         ];
         if let Some(map) = value.as_object()
@@ -184,6 +191,8 @@ impl Config {
             top_up_extra: units("top_up_extra", 0)?,
             max_batch: if value.get("max_batch").is_some() { Some(units("max_batch", 0)?) } else { None },
             shared_wallet,
+            vault_address: value.get("vault_address").and_then(Value::as_str).map(str::to_owned),
+            vault_keep: units("vault_keep", 1_000_000_000_000_000_000)?,
             other_payout_addresses: match value.get("other_payout_addresses") {
                 None => Vec::new(),
                 Some(Value::Array(list)) if list.iter().all(Value::is_string) => {
@@ -202,6 +211,11 @@ impl Config {
         }
         if config.shared_wallet && config.top_up_key_file.is_some() {
             return Err(Error("shared_wallet and top_up_key_file exclude each other".to_owned()));
+        }
+        if config.vault_address.is_some() && !config.shared_wallet && config.top_up_key_file.is_none() {
+            return Err(Error(
+                "vault_address needs the key of the validator wallet: shared_wallet or top_up_key_file".to_owned(),
+            ));
         }
         if config.fee_percent < 100 {
             return Err(Error("fee_percent must be at least 100: a fee under the floor is refused".to_owned()));
@@ -229,6 +243,7 @@ mod tests {
         assert_eq!((config.shared_wallet, config.runway_intervals), (false, 3));
         let shared = Config::parse(&MINIMAL.replacen('{', r#"{ "shared_wallet": true,"#, 1)).unwrap();
         assert_eq!((shared.shared_wallet, shared.runway_intervals), (true, 1));
+        assert!(Config::parse(&MINIMAL.replacen('{', r#"{ "vault_address": "tice1x","#, 1)).is_err());
     }
 
     #[test]

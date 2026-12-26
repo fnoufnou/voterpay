@@ -10,6 +10,9 @@ Did Voterpay send you a message, or does `voterpay status` show something you do
 |---|---|
 | `nothing is owed` | Everyone has been paid |
 | `batch in flight` or `the batch is not final yet` | Transfers are on their way. The next run follows up |
+| `to your vault` | The rest of your rewards went to your vault |
+| `nothing goes to the vault while voters are not paid in full` | Your voters come first. The vault gets its part when they are paid |
+| `the vault gets its part in the next run` | Your indexer was a moment behind |
 | `another run holds the lock` | A run is already busy. Wait until it's done |
 | `refused ...: fee_too_low` | The network fee went up. The next run fixes this. If it keeps coming back, type `voterpay update` |
 | `a transaction of your own is on its way` or `that part is paid again` | You used the wallet yourself during a payout. Voterpay works around it |

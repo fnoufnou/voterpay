@@ -30,6 +30,8 @@ Amounts are written in the smallest unit and between quotes: 1 ROOT is `"1000000
 | `top_up_passphrase_file` | no | none | File with the passphrase of that key file |
 | `top_up_extra` | no | `"0"` | Extra amount in each top-up |
 | `shared_wallet` | no | `false` | `true` when you pay from a wallet you also use yourself, such as your validator wallet |
+| `vault_address` | no | none | Where the rest goes every day. It needs `shared_wallet` or automatic top-up |
+| `vault_keep` | no | 1 ROOT | What always stays in your validator wallet, on top of the voters' part |
 | `other_payout_addresses` | no | none | Payout addresses that you pay from elsewhere |
 
 Voterpay talks to your relay and indexer over plain HTTP, so keep them on the same machine or on a private network.

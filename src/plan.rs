@@ -210,6 +210,8 @@ pub fn effective_from_ms(epoch_ms: u64, declared_ms: u64, interval_days: u32) ->
 pub struct Terms {
     /// The payout address it names.
     pub payout_address: String,
+    /// The share, in basis points.
+    pub share_basis_points: u32,
     /// When it takes effect, in milliseconds since 1970.
     pub effective_from_ms: u64,
 }
@@ -251,6 +253,15 @@ pub fn wrong_addresses(our_address: &str, declarations: &[Terms], now_ms: u64) -
         }
     }
     out
+}
+
+/// The highest share that `declarations` (in block order) promise for any time from `from_ms` up to
+/// `to_ms`; 0 when no terms are in force then.
+pub fn highest_share(declarations: &[Terms], from_ms: u64, to_ms: u64) -> u32 {
+    let in_force =
+        |at: u64| declarations.iter().rev().find(|d| d.effective_from_ms <= at).map_or(0, |d| d.share_basis_points);
+    let changes = declarations.iter().map(|d| d.effective_from_ms).filter(|at| (from_ms..=to_ms).contains(at));
+    changes.chain([from_ms]).map(in_force).max().unwrap_or(0)
 }
 
 /// Whether a voter whose most recent vote (at the as-of block) is `latest` can carry weight in an
@@ -370,7 +381,11 @@ mod tests {
     fn a_wrong_first_declaration_is_seen_until_the_second_takes_over() {
         // The mistake this check exists for: the first declaration named the validator account,
         // the second the payout address, and the day between them was never paid.
-        let terms = |address: &str, from: u64| Terms { payout_address: address.to_owned(), effective_from_ms: from };
+        let terms = |address: &str, from: u64| Terms {
+            payout_address: address.to_owned(),
+            share_basis_points: 5_000,
+            effective_from_ms: from,
+        };
         let declared = [terms("tice1validator", 1_000), terms(P, 2_000)];
         let wrong = wrong_addresses(P, &declared, 500);
         assert_eq!(
@@ -382,6 +397,20 @@ mod tests {
         assert_eq!(wrong_addresses(P, &[terms(P, 1_000), terms("tice1x", 2_000)], 9_000)[0].until_ms, None);
         // A later declaration that takes effect first (weekly, then daily) wins from then on.
         assert_eq!(wrong_addresses(P, &[terms("tice1x", 7_000), terms(P, 3_000)], 0), vec![]);
+    }
+
+    #[test]
+    fn the_highest_share_in_a_stretch_of_time_counts() {
+        let terms = |share: u32, from: u64| Terms {
+            payout_address: P.to_owned(),
+            share_basis_points: share,
+            effective_from_ms: from,
+        };
+        let declared = [terms(9_000, 1_000), terms(2_000, 5_000)];
+        assert_eq!(highest_share(&declared, 0, 500), 0);
+        assert_eq!(highest_share(&declared, 0, 1_000), 9_000);
+        assert_eq!(highest_share(&declared, 4_000, 6_000), 9_000);
+        assert_eq!(highest_share(&declared, 5_000, 6_000), 2_000);
     }
 
     #[test]

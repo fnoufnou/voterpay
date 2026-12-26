@@ -34,6 +34,7 @@ At the end you see which address to use in your `SHARE_DECLARE`, and you're done
 - Supports an unlimited number of voters, and splits big payouts into several transfers for you
 - Pays everyone their exact share, including voters who joined, left or changed their balance halfway through
 - Recovers by itself, with automated retries and continuation after an interruption mid-payment
+- Sends what's left to your own vault wallet every day, if you want that
 - Keeps track of every payment, so a retry never pays anyone twice
 - Has built-in failsafes that catch indexer inconsistencies before any money moves
 - Sends you a Telegram message when a payout is done, or when something needs your attention
@@ -49,6 +50,8 @@ At the end you see which address to use in your `SHARE_DECLARE`, and you're done
 
 Both work just as well for your voters. The installer asks which one you want, and [the scenarios](docs/scenarios.md#which-wallet-to-pay-from) help you decide.
 
+With a **vault**, your validator wallet is emptied every day after your voters are paid. What's left goes to a wallet of your choice, and only the part that already belongs to your voters stays behind. So even if you pay straight from your validator wallet, there's never much money on the machine. [Read how the vault works](docs/scenarios.md#send-the-rest-to-a-vault).
+
 You can run either one right on your validator's machine. Voterpay then works like an add-on to your node: it starts with the machine, finds your relay by itself and stays out of the way.
 
 ## Everyday use
@@ -62,7 +65,7 @@ Once it's installed, just type `voterpay` on your server. These are the commands
 | `voterpay run` | Pay now instead of waiting for the next hourly run |
 | `voterpay address` | Look up your payout address |
 | `voterpay logs` | See what the last runs did |
-| `voterpay setup` | Change your settings, such as Telegram or automatic top-ups |
+| `voterpay setup` | Change your settings, such as Telegram or your vault |
 | `voterpay update` | Get the newest version |
 | `voterpay stop` and `voterpay start` | Pause the hourly payouts and switch them back on |
 

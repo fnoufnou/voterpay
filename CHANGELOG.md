@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta.4 (2026-12-26)
+
+Say hello to the vault.
+
+- Voterpay can send what's left in your validator wallet to a wallet of your own, every day after the payout.
+- The part that already belongs to your voters stays behind, so the next payout doesn't come up short.
+- `voterpay plan` shows how much is ready for your vault.
+- The guides explain what happens when there isn't enough money, and how to continue on a new machine.
+
 ## 0.1.0-beta.3 (2026-12-26)
 
 You decide which wallet to pay from.

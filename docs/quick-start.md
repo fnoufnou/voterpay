@@ -27,6 +27,7 @@ It asks you for:
 - the name of your validator
 - which wallet to pay from: straight from your validator wallet, or from a separate one that it makes for you
 - automatic top-ups, if you chose a separate wallet
+- the address of your vault, if you want what's left to go to a wallet of your own every day
 - a Telegram bot, if you want messages on your phone
 
 Did something go wrong halfway, or did you change your mind? Type `voterpay setup` to go through the questions again. It keeps what you already filled in.

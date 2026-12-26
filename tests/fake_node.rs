@@ -187,8 +187,8 @@ impl Node {
                 let rows = self
                     .terms
                     .iter()
-                    .map(|(at, _, payout)| {
-                        json!({ "payout_address": payout,
+                    .map(|(at, share, payout)| {
+                        json!({ "payout_address": payout, "share_basis_points": share,
                     "effective_from_ms": voterpay::plan::effective_from_ms(self.epoch, *at, self.days as u32) })
                     })
                     .collect();
@@ -765,4 +765,83 @@ fn a_validator_that_votes_for_itself_is_told_and_gets_no_deadline_alarm() {
     let report = w.run();
     has(&report, Level::Warn, "Vote from another wallet");
     assert_eq!(report.level(), Level::Warn);
+}
+
+/// A validator that pays from its own wallet and has a vault, with blocks in the running interval.
+fn with_vault(name: &str) -> (World, String) {
+    let mut w = World::new(name, 300, 1, 2 * HOUR);
+    let vault = account(&w.chain, 9);
+    w.config.shared_wallet = true;
+    w.config.vault_address = Some(vault.clone());
+    w.config.vault_keep = ROOT;
+    w.config.runway_intervals = 1_000_000;
+    let mut node = w.wire.0.borrow_mut();
+    let start = node.intervals[0].start + DAY;
+    node.intervals.push(Interval {
+        start,
+        payout: w.our.clone(),
+        share: 5_000,
+        voters: BTreeMap::new(),
+        blocks: vec![2 * ROOT; 10],
+    });
+    drop(node);
+    (w, vault)
+}
+
+#[test]
+fn the_vault_gets_what_is_left_after_the_voters_and_once_a_day() {
+    let (w, vault) = with_vault("vault");
+    let held = |a: &String| w.wire.0.borrow().balances.get(a).copied().unwrap_or(0);
+    w.run();
+    w.mine();
+    assert_eq!(held(&vault), 0, "the voters come first");
+    has(&w.run(), Level::Ok, "to your vault");
+    w.mine();
+    // Half of the ten blocks of 2 ROOT is the voters', and 1 ROOT always stays.
+    assert_eq!(held(&w.our), 11 * ROOT);
+    assert!(held(&vault) > 980 * ROOT);
+    let before = w.wire.0.borrow().submissions;
+    *w.wire.0.borrow_mut().balances.get_mut(&w.our).unwrap() += 50 * ROOT;
+    assert_eq!(w.run().level(), Level::Ok);
+    assert_eq!(w.wire.0.borrow().submissions, before, "once a day");
+    w.assert_paid_once();
+}
+
+#[test]
+fn nothing_goes_to_the_vault_while_a_voter_waits_for_money() {
+    let (w, vault) = with_vault("vault-waits");
+    w.wire.0.borrow_mut().hidden = Some(voter(&w.chain, 1));
+    for _ in 0..3 {
+        w.run();
+        w.mine();
+    }
+    has(&w.run(), Level::Ok, "nothing goes to the vault");
+    assert_eq!(w.wire.0.borrow().balances.get(&vault), None);
+}
+
+#[test]
+fn a_wallet_that_was_emptied_pays_as_soon_as_there_is_enough() {
+    let (w, _) = with_vault("emptied");
+    w.wire.0.borrow_mut().balances.insert(w.our.clone(), ROOT / 10);
+    has(&w.run(), Level::Critical, "Top it up; the next run pays");
+    assert_eq!(w.wire.0.borrow().submissions, 0);
+    w.wire.0.borrow_mut().balances.insert(w.our.clone(), 100 * ROOT);
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_new_machine_without_history_pays_only_what_is_still_owed() {
+    let w = World::new("rebuilt", 300, 1, 2 * HOUR);
+    w.run();
+    // The second transfer never made it, and then the machine is gone.
+    w.wire.0.borrow_mut().pool.retain(|t| t.nonce == 1);
+    w.mine();
+    std::fs::remove_dir_all(&w.dir).unwrap();
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
 }

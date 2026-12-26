@@ -12,7 +12,8 @@ IceRoot's own guide says that the wallet key doesn't belong on a node. If you pa
 
 ## Keeping your keys safe
 
-- Paying from your validator wallet? Move the ROOT you don't need to another wallet now and then. What isn't there can't be stolen.
+- Paying from your validator wallet? Use a vault. Your rewards then leave the machine every day, and what isn't there can't be stolen.
+- Check the address of your vault carefully. What goes to a wrong address is gone.
 - Using a separate wallet? Keep a few payouts' worth of ROOT in it. Without automatic top-up, that's the most you can lose.
 - Automatic top-up puts the key of your validator wallet on this machine too, so the first tip applies as well.
 - Your key files are encrypted, but the passphrase is on the same machine. That protects a copy that ends up somewhere else. It doesn't stop someone who has full access to the machine.

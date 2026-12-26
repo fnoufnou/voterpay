@@ -15,6 +15,37 @@ Two things to know:
 
 Automatic top-ups put the key of your validator wallet on the machine as well. Your risk is then the same as paying straight from it. What you gain is that your voters are paid from an address that isn't your validator's.
 
+## Send the rest to a vault
+
+You share part of your rewards, and the rest is yours. With a vault, Voterpay sends that rest to another wallet of yours once a day, after your voters are paid. You only give the address, so the key of your vault never touches the machine.
+
+Some ROOT always stays behind:
+
+- the part of the running day (or week) that already belongs to your voters, so the next payout never comes up short
+- 1 ROOT for fees, or more if you raise `vault_keep`
+
+If your voters are still waiting for money, nothing goes to the vault.
+
+The whole balance goes, including ROOT you put in yourself. Do you keep savings in your validator wallet? Set `vault_keep` to that amount first.
+
+Your vault can vote for your validator. When you pay straight from your validator wallet, what the vault receives then also counts as its share.
+
+You need Voterpay to have the key of your validator wallet for this. So it works when you pay straight from it, or when you use automatic top-ups. Switch it on with `voterpay setup`, and use `voterpay plan` to see how much is ready to go.
+
+## Not enough money in the wallet
+
+Took out a bit too much? Voterpay then pays nobody, tells you, and tries again every hour. As soon as there's enough, because new rewards came in or you topped it up, everyone gets paid in full.
+
+You have one interval for this: 24 hours with a daily share, 7 days with a weekly one.
+
+## After a pause, or on a new machine
+
+You don't have to tell Voterpay where to start. It reads from the network what each voter is owed and what they already got, so it only pays the difference. That also works on a brand new machine without any history, as long as you use the same validator and the same wallet.
+
+It pays every interval that can still be paid. Was it off for three days with a daily share? Then it pays the last finished day, and the days before that are lost.
+
+You can't make up for those later from the same address. The indexer would count that money towards the next interval, and your voters would get that much less then. If you want to make it right, pay them from another wallet. It won't repair your public record, but your voters do get their money.
+
 ## Daily payouts
 
 Announce an interval of 1 day. Voterpay checks every hour, so your voters are paid a few hours after each day ends. If something goes wrong, you have 24 hours to fix it.
