@@ -9,9 +9,9 @@ Make sure you have:
 - a registered validator on the testnet
 - your own relay and indexer, running Heartwood Core v0.2.2 or a compatible release
 - a Linux machine with systemd and 3 GB of free disk space that can reach both
-- pen and paper, for the 24 words of your new payout wallet
+- the 24 words of your validator wallet if you want to pay straight from it, or pen and paper for a new payout wallet
 
-You can use your validator's node, but a separate server or container is safer. [Keys and risks](keys-and-risks.md#where-to-install-it) explains why.
+Your validator's own machine is fine, and so is a separate server or container. [Keys and risks](keys-and-risks.md#where-to-install-it) tells you the difference.
 
 If your relay and indexer are on another machine, let this one reach their API ports (17669 and 17670 on the testnet). Keep that connection on a private network, because the traffic isn't encrypted.
 
@@ -25,23 +25,25 @@ It asks you for:
 
 - the addresses of your relay and indexer, which it tests right away
 - the name of your validator
-- a payout wallet. Let it make a new one and write down the 24 words, or use one you already made for this
-- automatic top-ups from your validator wallet. The default is no, and that's the safe choice
+- which wallet to pay from: straight from your validator wallet, or from a separate one that it makes for you
+- automatic top-ups, if you chose a separate wallet
 - a Telegram bot, if you want messages on your phone
 
 Did something go wrong halfway, or did you change your mind? Type `voterpay setup` to go through the questions again. It keeps what you already filled in.
 
 ## 2. Announce your share
 
-The installer ends with your payout address. You can always look it up again with `voterpay address`.
+The installer ends with the address you pay from. You can always look it up again with `voterpay address`.
 
-Now open your validator wallet and send a `SHARE_DECLARE`. Use the payout address as the address you pay from.
+Now open your validator wallet and send a `SHARE_DECLARE` with that address as the payout address. Did you already announce your share with the same address? Then skip this step.
 
-**Double-check this one.** It's easy to fill in your validator's own address here, and then your payouts don't count. You can correct it with a new announcement, but that takes at least 24 hours to kick in, so you'd miss your first interval.
+**Double-check the address if you use a separate wallet.** It's easy to fill in your validator's own address, and then your payouts don't count. You can correct it with a new announcement, but that takes at least 24 hours to kick in, so you'd miss your first interval.
 
 ## 3. Fill the payout wallet
 
-Send enough ROOT for about three payouts, plus a little for the fees. As a guide: paying 340 voters costs around 0.3 ROOT in fees. Did you switch on automatic top-ups? Then you can skip this step.
+Paying from your validator wallet, or using automatic top-ups? Then you can skip this step.
+
+Otherwise, send enough ROOT for about three payouts, plus a little for the fees. As a guide: paying 340 voters costs around 0.3 ROOT in fees.
 
 ## 4. Check that you're ready
 
@@ -61,4 +63,4 @@ Curious? Use `voterpay plan` to see what's still owed. After a good payout it sa
 
 ## Removing Voterpay
 
-Pay your voters first, and make sure you still have the 24 words of your payout wallet. Then switch it off with `voterpay stop`. As long as you leave the files in place, `voterpay start` picks up where you left off.
+Pay your voters first, and make sure you still have the 24 words of the wallet you pay from. Then switch it off with `voterpay stop`. As long as you leave the files in place, `voterpay start` picks up where you left off.

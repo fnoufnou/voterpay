@@ -4,17 +4,20 @@ Voterpay handles your money and your promise to your voters, so take five minute
 
 ## Where to install it
 
-Voterpay runs fine on your validator's node. A separate server or container is safer though: if someone breaks into one machine, they don't get the other.
+Your validator's own machine works fine and is the least hassle. With a separate server or container, a break-in on one machine doesn't give away the other. It's your call.
 
-Wherever you put it, Voterpay never needs the consensus key or node key of your validator. Don't give it those.
+Your validator has a consensus key to sign blocks. That key can't pay anyone, so Voterpay doesn't need it. To pay, it needs the 24 words of the wallet that holds the money.
+
+IceRoot's own guide says that the wallet key doesn't belong on a node. If you pay from your validator wallet on your validator's machine, you choose convenience over that advice. Voterpay runs as its own user and encrypts the key, but someone with full control of the machine can get to it.
 
 ## Keeping your keys safe
 
-- Keep only a few payouts' worth of ROOT in the payout wallet. That's the most you can lose if the machine is hacked and automatic top-up is off.
-- Think twice about automatic top-up. It's convenient, but it puts the key of your validator wallet on this machine, and with it everything in that wallet.
+- Paying from your validator wallet? Move the ROOT you don't need to another wallet now and then. What isn't there can't be stolen.
+- Using a separate wallet? Keep a few payouts' worth of ROOT in it. Without automatic top-up, that's the most you can lose.
+- Automatic top-up puts the key of your validator wallet on this machine too, so the first tip applies as well.
 - Your key files are encrypted, but the passphrase is on the same machine. That protects a copy that ends up somewhere else. It doesn't stop someone who has full access to the machine.
 - Keep your 24 words on paper, away from any computer. Nobody who helps you will ever need them, so never share them or put them in an issue.
-- Use the payout wallet for Voterpay only. Sending something else from it can block a payout.
+- Use a separate payout wallet for Voterpay only. Sending something else from it can block a payout. Your validator wallet doesn't have this problem.
 
 ## What Voterpay catches for you
 

@@ -13,7 +13,7 @@
 # VOTERPAY_SOURCE=/path/to/voterpay installs from a local copy instead of GitHub.
 set -euo pipefail
 
-VERSION=0.1.0-beta.2
+VERSION=0.1.0-beta.3
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay
@@ -68,7 +68,7 @@ prerequisites() {
     if command -v apt-get > /dev/null; then
       export DEBIAN_FRONTEND=noninteractive
       apt-get update -qq < /dev/null || die "apt-get update failed. Fix that first, then run this again."
-      apt-get install -y -qq curl ca-certificates jq tar gcc g++ libc6-dev make cmake util-linux coreutils < /dev/null > /dev/null ||
+      apt-get install -y -qq --no-install-recommends curl ca-certificates jq tar gcc g++ libc6-dev make cmake util-linux coreutils < /dev/null > /dev/null ||
         die "The packages could not be installed. Fix that first, then run this again."
     elif command -v dnf > /dev/null; then
       dnf install -y -q curl ca-certificates jq tar gcc gcc-c++ make cmake util-linux coreutils < /dev/null ||
@@ -150,7 +150,7 @@ network_files() {
 setting() { [ -r "$CONFIG" ] && jq -r --arg key "$1" '.[$key] // empty' "$CONFIG" || true; }
 save_setting() { # key, value; an empty value removes the key
   local new=$ETC/.voterpay.json.new
-  jq --arg key "$1" --arg value "$2" 'if $value == "" then del(.[$key]) else .[$key] = $value end' "$CONFIG" > "$new"
+  jq --arg key "$1" --arg value "$2" 'if $value == "" then del(.[$key]) elif $value == "true" then .[$key] = true else .[$key] = $value end' "$CONFIG" > "$new"
   chown voterpay:voterpay "$new"
   chmod 600 "$new"
   mv "$new" "$CONFIG"
@@ -182,6 +182,13 @@ validator_address() { # relay, name
     jq -er --arg name "$2" '.validators[] | select(.name == $name) | .address' <<< "$page" && return 0
     offset=$(jq -er '.next_offset // empty' <<< "$page") || return 1
   done
+}
+# Whether one signature is enough for this account (or whether that is not known).
+single_key() { # address; RELAY is set by setup
+  local state
+  state=$(api "$RELAY" /account/details "$(jq -nc --arg a "$1" '{account_identifier: {address: $a}}')" |
+    jq -r '.authentication.state // "key"' || true)
+  [ "${state:-key}" = key ] || [ "$state" = none ]
 }
 new_passphrase() { # file; the key files are encrypted with it
   [ -s "$1" ] && return
@@ -215,20 +222,47 @@ import_words() { # question, extra arguments of `import`; sets IMPORTED
 wallet() {
   local answer address check number
   if [ -e "$ETC/payout.key" ]; then
-    note "Your payout wallet is set up already and stays as it is."
+    note "The wallet you pay from is set up already and stays as it is."
     return
   fi
   cat <<'T'
 
-  Voterpay pays from its own wallet, separate from your validator wallet. That way
-  only the money for a few payouts is on this machine.
+  How do you want to pay your voters?
 
-    1  Make a new payout wallet (recommended)
-    2  Use a wallet you already made for this
+    1  Straight from my validator wallet
+       Easiest. One wallet and nothing to top up. The key of that wallet will be on this
+       machine, so whoever breaks into this machine can take everything in it.
+
+    2  From a separate wallet that Voterpay makes for me
+       Safest. Only the money for a few payouts is on this machine. You top it up
+       yourself, or let Voterpay do that.
+
+    3  From a separate wallet I already have
 T
-  ask answer "Your choice" 1
+  while true; do
+    ask answer "Your choice (1, 2 or 3)"
+    case "$answer" in
+      1)
+        if [ -z "$VALIDATOR_ADDRESS" ]; then
+          note "Voterpay cannot see your validator's address yet, so this is not possible now."
+        elif ! single_key "$VALIDATOR_ADDRESS"; then
+          note "Your validator wallet needs more than one signature. Voterpay cannot pay from it."
+        else
+          break
+        fi
+        ;;
+      2 | 3) break ;;
+    esac
+  done
   new_passphrase "$ETC/payout.pass"
-  if [ "$answer" = 2 ]; then
+  if [ "$answer" = 1 ]; then
+    import_words "The 24 words of your validator wallet" --expect "$VALIDATOR_ADDRESS" ||
+      die "No wallet yet. Continue with: voterpay setup"
+    save_setting shared_wallet true
+    note "Voterpay pays from your validator wallet: $IMPORTED"
+    return
+  fi
+  if [ "$answer" = 3 ]; then
     import_words "The 24 words of the payout wallet" || die "No payout wallet yet. Continue with: voterpay setup"
     note "Payout address: $IMPORTED"
     if ! yes_no "Is this the right address" y; then
@@ -258,6 +292,7 @@ T
 }
 
 top_up() {
+  [ "$(setting shared_wallet)" != true ] || return 0
   if [ -e "$ETC/topup.key" ]; then
     note "Automatic top-up is on and stays as it is."
     return
@@ -271,6 +306,10 @@ T
   yes_no "Top up automatically from your validator wallet" n || return 0
   if [ -z "$VALIDATOR_ADDRESS" ]; then
     note "Voterpay cannot see your validator's address yet. Run 'voterpay setup' again later for this."
+    return
+  fi
+  if ! single_key "$VALIDATOR_ADDRESS"; then
+    note "Your validator wallet needs more than one signature, so automatic top-up is not possible."
     return
   fi
   new_passphrase "$ETC/topup.pass"
@@ -322,6 +361,7 @@ setup() {
   words_dir
   network_files
   ask_node relay "Address of your relay" "$(v=$(setting relay); echo "${v:-127.0.0.1:17669}")" /network/status
+  RELAY=$relay
   ask_node indexer "Address of your indexer" "$(v=$(setting indexer); echo "${v:-127.0.0.1:17670}")" /indexer/status
   while true; do
     ask name "Name of your validator" "$(setting validator)"
@@ -352,12 +392,30 @@ setup() {
   systemctl enable --now voterpay.timer 2> /dev/null || die "The hourly timer could not be started."
   touch "$ETC/.setup-done"
   address=$(as_user "$HOME_DIR/bin/voterpay" --config "$CONFIG" address | address_of)
-  hint=
-  [ ! -e "$ETC/topup.key" ] || hint=", or leave that to the automatic top-up"
-  cat <<T
+  cat <<'T'
 
   Done. Voterpay now looks every hour whether your voters are owed something.
 
+T
+  if [ "$(setting shared_wallet)" = true ]; then
+    cat <<T
+  Two things to check:
+
+  1. Announce your share with SHARE_DECLARE from your validator wallet. Use the address
+     of that same wallet as the payout address:
+
+     $address
+
+     Did you announce that already? Then there is nothing to do.
+
+  2. Don't vote for yourself with this wallet. A payment to itself doesn't count, so
+     everyone would see that you paid too little. Vote from another wallet.
+
+T
+  else
+    hint=
+    [ ! -e "$ETC/topup.key" ] || hint=", or leave that to the automatic top-up"
+    cat <<T
   Two things are left for you:
 
   1. Announce your share. Send SHARE_DECLARE from your validator wallet and use this
@@ -367,6 +425,9 @@ setup() {
 
   2. Put some ROOT in that wallet for the first payouts$hint.
 
+T
+  fi
+  cat <<'T'
   With a daily share, the first payout follows two to three days after your announcement.
   Type 'voterpay' to see all commands, or 'voterpay status' to see how it is going.
 

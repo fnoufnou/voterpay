@@ -713,3 +713,56 @@ fn a_short_balance_pays_nobody() {
     assert_eq!(w.wire.0.borrow().submissions, 0);
     assert!(!w.pending());
 }
+
+#[test]
+fn in_a_shared_wallet_the_owners_own_transaction_needs_no_help() {
+    let mut w = World::new("shared", 300, 1, 2 * HOUR);
+    w.config.shared_wallet = true;
+    let own = |nonce: u64| {
+        let to = w.chain.address(&account(&w.chain, 5)).unwrap();
+        let signed = signed_transfer(&w.chain, TIP as u32, &w.key, nonce, &[(to, 7)], "", 100).unwrap();
+        Tx {
+            id: signed.id,
+            sender: w.our.clone(),
+            nonce,
+            fee: signed.fee,
+            outputs: vec![(account(&w.chain, 5), 7)],
+            height: 0,
+        }
+    };
+    // A transaction that is on its way is waited for.
+    w.wire.0.borrow_mut().pool.push(own(1));
+    let waiting = w.run();
+    has(&waiting, Level::Ok, "is on its way");
+    assert_eq!((waiting.level(), w.wire.0.borrow().submissions), (Level::Ok, 0));
+    w.mine();
+    // One that takes the place of a transfer is made good, and nobody is paid twice.
+    w.run();
+    {
+        let mut node = w.wire.0.borrow_mut();
+        node.pool.retain(|t| t.nonce == 2);
+        node.pool.push(own(3));
+        node.mine();
+    }
+    let report = w.run();
+    has(&report, Level::Ok, "that part is paid again");
+    assert_eq!(report.level(), Level::Ok);
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_validator_that_votes_for_itself_is_told_and_gets_no_deadline_alarm() {
+    let w = World::new("selfvote", 3, 1, 20 * HOUR);
+    {
+        let mut node = w.wire.0.borrow_mut();
+        let share = node.intervals[0].voters.remove(&voter(&w.chain, 1)).unwrap();
+        node.intervals[0].voters.insert(w.our.clone(), share);
+    }
+    w.run();
+    w.mine();
+    let report = w.run();
+    has(&report, Level::Warn, "Vote from another wallet");
+    assert_eq!(report.level(), Level::Warn);
+}

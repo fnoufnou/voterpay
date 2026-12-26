@@ -23,12 +23,13 @@ Amounts are written in the smallest unit and between quotes: 1 ROOT is `"1000000
 | `reserve` | no | `"0"` | Amount that stays on the payout account |
 | `confirmations` | no | 120 | Blocks until a block is final, if the network does not report finality |
 | `confirm_timeout_seconds` | no | 900 | How long a run waits for a final block |
-| `runway_intervals` | no | 3 | Warning when the balance covers fewer intervals |
+| `runway_intervals` | no | 3, or 1 with `shared_wallet` | Warning when the balance covers fewer intervals |
 | `deadline_warning_hours` | no | 12 | Alarm when money is owed and the window closes within this time |
 | `max_indexer_lag_blocks` | no | 30 | How far the indexer can be behind the relay |
 | `top_up_key_file` | no | none | Key file of the account that fills the payout account |
 | `top_up_passphrase_file` | no | none | File with the passphrase of that key file |
 | `top_up_extra` | no | `"0"` | Extra amount in each top-up |
+| `shared_wallet` | no | `false` | `true` when you pay from a wallet you also use yourself, such as your validator wallet |
 | `other_payout_addresses` | no | none | Payout addresses that you pay from elsewhere |
 
 Voterpay talks to your relay and indexer over plain HTTP, so keep them on the same machine or on a private network.

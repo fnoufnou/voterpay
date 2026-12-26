@@ -398,8 +398,17 @@ impl Context<'_> {
             return Ok(true);
         }
         journal.save_pending(&pending)?;
+        // Every part is settled for good, one way or the other: what the owner's own transaction
+        // displaced is still owed, and is planned anew from the indexer's figures.
+        if self.config.shared_wallet && standings.iter().all(|s| matches!(s, Standing::Paid | Standing::Dead(_))) {
+            journal.abandon(final_height)?;
+            report.add(Level::Ok, "a transaction of your own took the place of a transfer; that part is paid again");
+            return Ok(true);
+        }
         for (entry, standing) in pending.entries.iter().zip(&standings) {
-            if let Standing::Dead(id) = standing {
+            if let Standing::Dead(id) = standing
+                && !self.config.shared_wallet
+            {
                 report.add_once(
                     Level::Critical,
                     format!(
@@ -622,6 +631,13 @@ impl Context<'_> {
     pub fn pay(&self, journal: &Journal, key: &PayoutKey, owed: &Owed, at: &Block, report: &mut Report) -> Result<()> {
         let our = key.address.to_text(self.chain.hrp());
         let account = self.relay.account(&our)?;
+        if account.mempool_nonce != account.nonce && self.config.shared_wallet {
+            report.add(
+                Level::Ok,
+                "a transaction of your own is on its way; the voters are paid after it, in the next run",
+            );
+            return Ok(());
+        }
         if account.mempool_nonce != account.nonce {
             return err(format!(
                 "the relay's pool holds transactions of the payout account up to nonce {} that this tool did not record; \
@@ -781,6 +797,10 @@ impl Context<'_> {
             }
             let left_ms = interval.window_end_ms().saturating_sub(now_ms());
             let short_of_time = left_ms < self.config.deadline_warning_hours * 3_600_000;
+            // What no payment settles, or what the operator leaves out, has a message of its own.
+            if accepted.get(&interval.start_ms).is_some_and(|left| interval.shortfall() <= *left) {
+                continue;
+            }
             if interval.shortfall() > 0 && interval.payout_address != our {
                 report.add(
                     if short_of_time { Level::Critical } else { Level::Warn },
@@ -821,7 +841,8 @@ impl Context<'_> {
                 report.add(
                     Level::Warn,
                     format!(
-                        "the payout address {voter} votes for the validator: its share of {} can never be credited",
+                        "the payout address {voter} votes for its own validator. A payment to itself does not count, so everyone \
+                         sees a shortfall of {}. Vote from another wallet to end this",
                         root(*amount)
                     ),
                 );

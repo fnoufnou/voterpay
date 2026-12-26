@@ -12,6 +12,7 @@ Did Voterpay send you a message, or does `voterpay status` show something you do
 | `batch in flight` or `the batch is not final yet` | Transfers are on their way. The next run follows up |
 | `another run holds the lock` | A run is already busy. Wait until it's done |
 | `refused ...: fee_too_low` | The network fee went up. The next run fixes this. If it keeps coming back, type `voterpay update` |
+| `a transaction of your own is on its way` or `that part is paid again` | You used the wallet yourself during a payout. Voterpay works around it |
 
 ## Money
 
@@ -30,6 +31,7 @@ Did Voterpay send you a message, or does `voterpay status` show something you do
 | `the declared terms name payout address` | You announced a different address than Voterpay's. Send a new `SHARE_DECLARE` with the address from `voterpay address` |
 | `is still owed ... its window ends in` | Time is running out for this interval. Solve the other messages first, today |
 | `was not paid in full` | Time ran out and this can't be repaired. Find out why, tell your voters, then type `voterpay acknowledge` to silence the message |
+| `votes for its own validator` | You vote with the wallet you pay from, and a payment to itself doesn't count. Vote from another wallet |
 
 ## Your relay and indexer
 

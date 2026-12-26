@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta.3 (2026-12-26)
+
+You decide which wallet to pay from.
+
+- The setup asks whether you want to pay straight from your validator wallet or from a separate one.
+- With your validator wallet, you can keep using it yourself. Voterpay works around your own transactions.
+- You get a clear message when you vote for yourself with the wallet you pay from.
+- No more false alarm just before the deadline about money that can't be paid.
+
 ## 0.1.0-beta.2 (2026-12-26)
 
 Much easier to install and use.
