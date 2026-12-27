@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.0-beta.8 (2026-12-27)
+
+- The installer also finds the relay of a validator that has been updated since it joined the testnet.
+
 ## 0.1.0-beta.7 (2026-12-27)
 
 - The installer finds the relay of your validator by itself, so you can just press Enter.

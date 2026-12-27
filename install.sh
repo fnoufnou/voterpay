@@ -15,7 +15,7 @@ set -euo pipefail
 # Only root can write to what is installed, also on a machine with a loose default.
 umask 022
 
-VERSION=0.1.0-beta.7
+VERSION=0.1.0-beta.8
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay
@@ -180,10 +180,13 @@ api() { # address, route, fields
 # The relays that the validator on this machine connects to, as address:port of their API. They
 # come from the `app.json` of a node on this network. No other settings of the node are read.
 validator_relays() {
-  local file genesis
+  local file genesis found
   genesis=$(jq -r .genesisHash "$HOME_DIR/network/network.json")
   find /home /root /var/lib /opt /srv /etc -maxdepth 7 -name app.json 2> /dev/null | while read -r file; do
-    [ "$(jq -r .genesisHash "${file%/*}/crypto/network.json" 2> /dev/null)" = "$genesis" ] || continue
+    # A node carries the rules of its network inside, so this file can be missing. Then the name of
+    # the folder tells which network it is.
+    found=$(jq -r .genesisHash "${file%/*}/crypto/network.json" 2> /dev/null || true)
+    [ "$found" = "$genesis" ] || { [ -z "$found" ] && [[ "$file" == */testnet/app.json ]]; } || continue
     # First a relay on this machine with an API address of its own, then the relays of the forger.
     jq -r '[(.core, .relay | .plugins[]? | select(.package == "heartwood-api") | .options.server.http
           | select(.host or .port) | {address: (.host // "127.0.0.1"), port}),
