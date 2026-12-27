@@ -69,16 +69,6 @@ pub struct Config {
     pub deadline_warning_hours: u64,
     /// The most blocks the indexer may be behind the relay.
     pub max_indexer_lag_blocks: u64,
-    /// Optional: the encrypted key file of the account that tops the payout account up (the
-    /// validator account). When set, a run that finds the payout account short sends the
-    /// difference from this account and pays in the next run. The payout account then never
-    /// needs a manual top-up, and the voters are paid by an address the validator account did
-    /// not fund (indexer.md, section 7).
-    pub top_up_key_file: Option<PathBuf>,
-    /// The file that holds the top-up key's passphrase.
-    pub top_up_passphrase_file: Option<PathBuf>,
-    /// ROOT sent on top of what a batch is short, so that the next batches need no top-up.
-    pub top_up_extra: u128,
     /// Optional: the most ROOT one batch may pay to voters. A batch above it is not signed. It
     /// comes on top of the check of every interval against the relay's blocks.
     pub max_batch: Option<u128>,
@@ -87,7 +77,7 @@ pub struct Config {
     /// its nonce to it without help.
     pub shared_wallet: bool,
     /// Optional: the address that gets what is left in the validator account once a day, after the
-    /// voters are paid. It needs a key of that account: `shared_wallet` or `top_up_key_file`.
+    /// voters are paid. It needs `shared_wallet`.
     pub vault_address: Option<String>,
     /// ROOT that stays in the validator account, on top of the voters' part of the running interval.
     pub vault_keep: u128,
@@ -124,9 +114,6 @@ impl Config {
             "runway_intervals",
             "deadline_warning_hours",
             "max_indexer_lag_blocks",
-            "top_up_key_file",
-            "top_up_passphrase_file",
-            "top_up_extra",
             "max_batch",
             "shared_wallet",
             "vault_address",
@@ -186,9 +173,6 @@ impl Config {
                 .map_err(fail("runway_intervals"))?,
             deadline_warning_hours: num("deadline_warning_hours", 12)?,
             max_indexer_lag_blocks: num("max_indexer_lag_blocks", 30)?,
-            top_up_key_file: value.get("top_up_key_file").and_then(Value::as_str).map(PathBuf::from),
-            top_up_passphrase_file: value.get("top_up_passphrase_file").and_then(Value::as_str).map(PathBuf::from),
-            top_up_extra: units("top_up_extra", 0)?,
             max_batch: if value.get("max_batch").is_some() { Some(units("max_batch", 0)?) } else { None },
             shared_wallet,
             vault_address: value.get("vault_address").and_then(Value::as_str).map(str::to_owned),
@@ -203,18 +187,9 @@ impl Config {
                 }
             },
         };
-        if config.top_up_key_file.is_some() != config.top_up_passphrase_file.is_some() {
-            return Err(Error("top_up_key_file and top_up_passphrase_file go together".to_owned()));
-        }
-        if config.top_up_key_file.is_some() && config.top_up_key_file.as_deref() == Some(config.key_file.as_path()) {
-            return Err(Error("top_up_key_file must be another account than key_file".to_owned()));
-        }
-        if config.shared_wallet && config.top_up_key_file.is_some() {
-            return Err(Error("shared_wallet and top_up_key_file exclude each other".to_owned()));
-        }
-        if config.vault_address.is_some() && !config.shared_wallet && config.top_up_key_file.is_none() {
+        if config.vault_address.is_some() && !config.shared_wallet {
             return Err(Error(
-                "vault_address needs the key of the validator wallet: shared_wallet or top_up_key_file".to_owned(),
+                "vault_address works only when you pay from your validator wallet (shared_wallet)".to_owned(),
             ));
         }
         if config.fee_percent < 100 {
@@ -250,20 +225,6 @@ mod tests {
     fn a_misspelt_key_is_refused() {
         let text = MINIMAL.replace("\"validator\"", "\"validtor\": \"x\", \"validator\"");
         assert!(Config::parse(&text).unwrap_err().0.contains("validtor"));
-    }
-
-    #[test]
-    fn a_top_up_key_needs_its_passphrase_and_another_account() {
-        let half = MINIMAL.replace("}", ", \"top_up_key_file\": \"/t\" }");
-        assert!(Config::parse(&half).is_err());
-        let same = MINIMAL.replace("}", ", \"top_up_key_file\": \"/k\", \"top_up_passphrase_file\": \"/tp\" }");
-        assert!(Config::parse(&same).is_err());
-        let good = MINIMAL.replace(
-            "}",
-            ", \"top_up_key_file\": \"/t\", \"top_up_passphrase_file\": \"/tp\", \"top_up_extra\": \"5\" }",
-        );
-        let config = Config::parse(&good).unwrap();
-        assert_eq!(config.top_up_extra, 5);
     }
 
     #[test]

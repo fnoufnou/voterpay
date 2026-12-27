@@ -12,8 +12,10 @@
 #
 # VOTERPAY_SOURCE=/path/to/voterpay installs from a local copy instead of GitHub.
 set -euo pipefail
+# Only root can write to what is installed, also on a machine with a loose default.
+umask 022
 
-VERSION=0.1.0-beta.4
+VERSION=0.1.0-beta.5
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay
@@ -79,6 +81,7 @@ prerequisites() {
   fi
   local free
   mkdir -p "$HOME_DIR"
+  chmod 755 "$HOME_DIR"
   free=$(df -Pk "$HOME_DIR" | awk 'NR==2 {print int($4 / 1048576)}')
   [ "$free" -ge 3 ] || die "Voterpay needs 3 GB of free disk space to build; $HOME_DIR has $free GB."
   note "All set."
@@ -102,6 +105,7 @@ rust() {
 }
 
 build() {
+  local tools
   say "2/4 Installing Voterpay $VERSION"
   WORK=$(mktemp -d "$HOME_DIR/build.XXXXXX")
   rust
@@ -113,7 +117,15 @@ build() {
       die "Version $VERSION could not be downloaded from $REPO."
   fi
   note "Building. This takes a few minutes."
-  (cd "$WORK/src" && "$CARGO_HOME/bin/cargo" "+$RUST" build --release --locked < /dev/null > "$WORK/build.log" 2>&1) ||
+  # The packages run code of their own while they are built. A user without rights does that, so
+  # they never run as root and cannot read the keys of an earlier installation.
+  id voterpay-build > /dev/null 2>&1 || useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin voterpay-build
+  chmod 755 "$WORK"
+  mkdir "$WORK/cargo"
+  chown -R voterpay-build:voterpay-build "$WORK/src" "$WORK/cargo"
+  tools=$(dirname "$("$CARGO_HOME/bin/rustup" which --toolchain "$RUST" cargo)")
+  (cd "$WORK/src" && runuser -u voterpay-build -- env HOME="$WORK/cargo" CARGO_HOME="$WORK/cargo" PATH="$tools:$PATH" \
+    cargo build --release --locked < /dev/null > "$WORK/build.log" 2>&1) ||
     { tail -n 30 "$WORK/build.log" >&2; die "The build failed."; }
 
   id voterpay > /dev/null 2>&1 || useradd --system --user-group --home-dir "$STATE" --no-create-home --shell /usr/sbin/nologin voterpay
@@ -127,6 +139,8 @@ build() {
   mv /usr/local/bin/voterpay.new /usr/local/bin/voterpay
   install -m 644 "$src/install.sh" "$HOME_DIR/install.sh.new"
   mv "$HOME_DIR/install.sh.new" "$HOME_DIR/install.sh"
+  install -d -m 755 "$HOME_DIR/portal"
+  install -m 644 "$src"/portal/* "$HOME_DIR/portal/"
   install -m 644 "$src"/network/testnet/*.json "$HOME_DIR/network/"
   install -m 644 "$src/deploy/voterpay.service" "$src/deploy/voterpay.timer" /etc/systemd/system/
   systemctl daemon-reload
@@ -228,20 +242,19 @@ wallet() {
   fi
   cat <<'T'
 
-  How do you want to pay your voters?
+  Which wallet do you want to pay your voters from?
 
-    1  Straight from my validator wallet
-       Easiest. One wallet and nothing to top up. The key of that wallet will be on this
-       machine, so whoever breaks into this machine can take everything in it.
+    1  My validator wallet (most validators want this)
+       Your rewards come in there and your voters are paid from there, so you never have to
+       top anything up. Voterpay needs the key of that wallet on this machine. With a vault,
+       which is the next question, there is never much money in it.
 
-    2  From a separate wallet that Voterpay makes for me
-       Safest. Only the money for a few payouts is on this machine. You top it up
-       yourself, or let Voterpay do that.
-
-    3  From a separate wallet I already have
+    2  A separate wallet that I fill myself
+       The key of your validator wallet stays off this machine. You send ROOT to the payout
+       wallet now and then, and Voterpay warns you when it runs low.
 T
   while true; do
-    ask answer "Your choice (1, 2 or 3)"
+    ask answer "Your choice (1 or 2)" 1
     case "$answer" in
       1)
         if [ -z "$VALIDATOR_ADDRESS" ]; then
@@ -252,7 +265,10 @@ T
           break
         fi
         ;;
-      2 | 3) break ;;
+      2)
+        yes_no "Shall Voterpay make a new wallet for this" y || answer=3
+        break
+        ;;
     esac
   done
   new_passphrase "$ETC/payout.pass"
@@ -292,45 +308,10 @@ T
   note "Payout address: $address"
 }
 
-top_up() {
-  [ "$(setting shared_wallet)" != true ] || return 0
-  if [ -e "$ETC/topup.key" ]; then
-    note "Automatic top-up is on and stays as it is."
-    return
-  fi
-  cat <<'T'
-
-  You can fill the payout wallet yourself, or let Voterpay take what a payout needs from
-  your validator wallet. The second is hands-off, but it puts the key of your validator
-  wallet on this machine. Whoever breaks into this machine can then take its balance.
-T
-  yes_no "Top up automatically from your validator wallet" n || return 0
-  if [ -z "$VALIDATOR_ADDRESS" ]; then
-    note "Voterpay cannot see your validator's address yet. Run 'voterpay setup' again later for this."
-    return
-  fi
-  if ! single_key "$VALIDATOR_ADDRESS"; then
-    note "Your validator wallet needs more than one signature, so automatic top-up is not possible."
-    return
-  fi
-  new_passphrase "$ETC/topup.pass"
-  save_setting top_up_key_file "$ETC/topup.key"
-  save_setting top_up_passphrase_file "$ETC/topup.pass"
-  if import_words "The 24 words of your validator wallet" --expect "$VALIDATOR_ADDRESS" --top-up; then
-    note "Automatic top-up is on."
-  else
-    save_setting top_up_key_file ""
-    save_setting top_up_passphrase_file ""
-    note "Automatic top-up stays off."
-  fi
-}
-
 vault() {
   local answer known
   # Voterpay can only move money out of the validator wallet when it has the key of that wallet.
-  if [ "$(setting shared_wallet)" != true ] && [ ! -e "$ETC/topup.key" ]; then
-    return 0
-  fi
+  [ "$(setting shared_wallet)" = true ] || return 0
   known=$(setting vault_address)
   if [ -n "$known" ]; then
     note "What is left goes to your vault: $known"
@@ -401,8 +382,25 @@ T
   done
 }
 
+portal() {
+  local folder
+  cat <<'T'
+
+  Voterpay can make a page for your website where voters see what you paid them. It is a
+  folder with four files that you can style yourself. You can also do this later, with
+  'voterpay portal'.
+T
+  yes_no "Make a payout page" n || return 0
+  while true; do
+    ask folder "Folder for the page, such as /var/www/html/payouts"
+    [ -n "$folder" ] || continue
+    /usr/local/bin/voterpay portal "$folder" && return
+    yes_no "Try another folder" y || return 0
+  done
+}
+
 setup() {
-  local name relay indexer address hint
+  local name relay indexer address
   say "3/4 Your settings"
   { : < /dev/tty; } 2> /dev/null || die "Voterpay is installed. Finish the setup in a terminal with: voterpay setup"
   words_dir
@@ -432,9 +430,9 @@ setup() {
   save_setting indexer "$indexer"
   save_setting memo "$name reward share"
   wallet
-  top_up
   vault
   telegram
+  portal
 
   say "4/4 Switching the hourly payouts on"
   systemctl enable --now voterpay.timer 2> /dev/null || die "The hourly timer could not be started."
@@ -442,15 +440,16 @@ setup() {
   address=$(wallet_address)
   cat <<'T'
 
-  Done. Voterpay now looks every hour whether your voters are owed something.
+  Done. Voterpay runs as a service now. It looks every hour whether your voters are owed
+  something, and it starts again by itself when this machine restarts.
 
 T
   if [ "$(setting shared_wallet)" = true ]; then
     cat <<T
   Two things to check:
 
-  1. Announce your share with SHARE_DECLARE from your validator wallet. Use the address
-     of that same wallet as the payout address:
+  1. Announce your share in IceRoot Desktop Wallet. Open your validator wallet, choose More,
+     Validator profile, and declare your reward share with this payout address:
 
      $address
 
@@ -461,17 +460,17 @@ T
 
 T
   else
-    hint=
-    [ ! -e "$ETC/topup.key" ] || hint=", or leave that to the automatic top-up"
     cat <<T
   Two things are left for you:
 
-  1. Announce your share. Send SHARE_DECLARE from your validator wallet and use this
-     as the payout address, NOT the address of your validator:
+  1. Announce your share in IceRoot Desktop Wallet. Open your validator wallet, choose
+     More, Validator profile, and declare your reward share. Use this payout address,
+     NOT the address of your validator:
 
      $address
 
-  2. Put some ROOT in that wallet for the first payouts$hint.
+  2. Put some ROOT in that wallet for the first payouts, and top it up now and then.
+     Voterpay warns you when it runs low.
 
 T
   fi

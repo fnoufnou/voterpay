@@ -2,7 +2,9 @@
 
 You don't have to take your validator's word for it. IceRoot's indexer keeps track of every payout, and anyone can look it up.
 
-Fill in the name of the validator and your own address:
+Does your validator have a payout page? Fill in your address there and you see everything at once.
+
+Want to ask the indexer yourself? Fill in the name of the validator and your own address:
 
 ```sh
 curl -s https://api-testnet.iceroot.com/indexer/api/validator/sharing \

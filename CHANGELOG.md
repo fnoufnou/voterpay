@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.0-beta.5 (2026-12-27)
+
+Simpler to set up, and a page to show your voters.
+
+- Paying straight from your validator wallet is now the standard choice. Just press Enter.
+- `voterpay portal` makes a payout page for your website that you can style yourself.
+- Automatic top-ups are gone. They put a second key on the machine without making anything safer.
+- The guides explain how to announce your share, with a link to IceRoot's own guide.
+- A new page shows what Voterpay can touch, for you or your AI assistant to check.
+- The program is built by a user without rights, instead of by root.
+
 ## 0.1.0-beta.4 (2026-12-26)
 
 Say hello to the vault.

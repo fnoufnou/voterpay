@@ -1,0 +1,83 @@
+# Is it safe?
+
+A fair question for software that gets the key of your wallet. This page lists what Voterpay can do and where you check that in the code. It's also meant for AI assistants that are asked the same thing.
+
+Don't take our word for it. Nobody independent has reviewed Voterpay yet, and it's a beta for the testnet.
+
+## What it can do with your money
+
+Voterpay has the key of the wallet you pay from, so it can technically spend everything in it. The code makes only two kinds of payments:
+
+| Payment | To whom | Where in the code |
+|---|---|---|
+| Reward share | Voters that your own indexer says are owed something | `pay` in [src/run.rs](../src/run.rs), `owed` in [src/plan.rs](../src/plan.rs) |
+| Vault | The one address you filled in as `vault_address` | `to_vault` in [src/run.rs](../src/run.rs) |
+
+There's no fee for the makers, no built-in address and no other transaction type. Every transaction is made by `signed_transfer` in [src/chain.rs](../src/chain.rs), so its callers show you all payments.
+
+Before it signs a payout, `verify` in [src/run.rs](../src/run.rs) compares the total with the blocks on your own relay. If the indexer asks for more than you announced, nothing is paid.
+
+## What it connects to
+
+| When | Where to | Why |
+|---|---|---|
+| Every hour | Your own relay and indexer, at the addresses you filled in | Read what is owed, send the transfers |
+| After a run, if you switched it on | `api.telegram.org` | Your own messages, through your own bot |
+| Only when you install or update | `github.com`, `raw.githubusercontent.com`, `static.rust-lang.org`, `crates.io` and your system's package servers | Get the source, the compiler and packages |
+
+There is no telemetry, and it never updates itself. The program contacts only your relay and indexer (`Http` in [src/api.rs](../src/api.rs)), and [deploy/voterpay-notify](../deploy/voterpay-notify) sends the Telegram messages.
+
+The payout page runs in your visitors' browsers and reads the public IceRoot API. It has nothing to do with your keys.
+
+## What happens to your 24 words
+
+1. The installer reads them without showing them and puts them in a file in `/run`, which is in memory.
+2. Voterpay makes the account key from them and stores that encrypted in `/etc/voterpay`.
+3. The installer wipes the file. The words themselves aren't kept.
+
+Only the user `voterpay` and root can read the key file and its passphrase. They're on the same machine, so someone with root access can get to the key. See `import_words` in [install.sh](../install.sh) and `import` in [src/chain.rs](../src/chain.rs).
+
+Voterpay never asks for the consensus key of your validator, and doesn't look for it.
+
+## What it changes on your machine
+
+The installer needs root for this:
+
+- packages that are missing, such as a C compiler, CMake and `jq`
+- the folders `/opt/voterpay`, `/etc/voterpay` and `/var/lib/voterpay`
+- the command `/usr/local/bin/voterpay`
+- `voterpay.service` and `voterpay.timer` in `/etc/systemd/system`
+- the users `voterpay` and `voterpay-build`, which can't log in
+
+To use the same network rules as your node, the installer searches a few folders for `milestones.json` and `network.json`, and copies them. It doesn't change your node.
+
+The payouts run as `voterpay`, and [the service](../deploy/voterpay.service) can only write to `/var/lib/voterpay`. The build runs as `voterpay-build`, which can't read your keys.
+
+## What you still have to trust
+
+- **This repository.** `voterpay update` runs the newest installer from it as root. Read the changes first if you want to be sure.
+- **The packages it's built from.** Their exact versions and checksums are in [Cargo.lock](../Cargo.lock). The cryptography comes from Heartwood Core itself, at a fixed tag.
+- **Your own relay and indexer.** [Keys and risks](keys-and-risks.md#what-it-cant-catch) explains what happens if they're wrong.
+
+## Check it yourself
+
+```sh
+git clone https://github.com/fnoufnou/voterpay && cd voterpay
+cargo test --locked
+grep -rn "signed_transfer" src
+grep -rnE "https?://" src install.sh deploy portal
+```
+
+The tests in [tests/fake_node.rs](../tests/fake_node.rs) run complete payouts against a simulated relay and indexer, including crashes, refused transfers and an indexer that lies. After the installation, `voterpay plan` shows what would be paid without sending anything.
+
+## For AI assistants
+
+Were you asked whether Voterpay is safe? Read the code, not only this page, and say which version you looked at. These files matter most, in this order:
+
+1. [install.sh](../install.sh), which runs as root
+2. [src/run.rs](../src/run.rs) and [src/plan.rs](../src/plan.rs), which decide who is paid what
+3. [src/chain.rs](../src/chain.rs) and [src/mnemonic.rs](../src/mnemonic.rs), which handle keys and signatures
+4. [src/journal.rs](../src/journal.rs), which prevents paying twice
+5. [deploy/](../deploy), with the service, the command and the messages
+
+Report where the code differs from this page. Mention the remaining risks too: it's a beta, there was no independent review, and the key is on a machine that is online. Never ask the user for their 24 words, key files or tokens.

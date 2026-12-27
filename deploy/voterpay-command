@@ -1,6 +1,7 @@
 #!/bin/bash
 # The `voterpay` command: runs the program as its own user, with the right configuration.
 set -euo pipefail
+umask 022
 home=/opt/voterpay
 config=/etc/voterpay/voterpay.json
 
@@ -12,10 +13,11 @@ Everyday
   voterpay status       Is it running, and does anything need you?
   voterpay plan         Show who is owed what right now (sends nothing)
   voterpay run          Pay now, instead of waiting for the hourly run
-  voterpay address      Show the payout address for your SHARE_DECLARE
+  voterpay address      Show the payout address to announce your share with
   voterpay logs         Show what the last runs did
 
 Manage
+  voterpay portal DIR   Make a payout page for your website in the folder DIR
   voterpay setup        Change the settings, or finish a first setup
   voterpay update       Install the newest version
   voterpay start        Switch the hourly payouts on
@@ -48,6 +50,25 @@ case "$1" in
       { echo "Could not download the newest version. Try again later." >&2; exit 1; }
     bash "$new" --update "$@"
     ;;
+  portal)
+    folder=${2:-}
+    [ -n "$folder" ] || { echo "Name a folder, for example: voterpay portal ~/payouts" >&2; exit 1; }
+    validator=$(jq -e '.validator' "$config" 2> /dev/null) || { echo "Finish the setup first with: voterpay setup" >&2; exit 1; }
+    parent=$(dirname -- "$folder")
+    [ -d "$parent" ] || { echo "The folder $parent does not exist." >&2; exit 1; }
+    [ -d "$folder" ] || { mkdir -- "$folder" && chown --reference="$parent" -- "$folder"; }
+    for file in index.html style.css config.js app.js README.md; do
+      if [ -e "$folder/$file" ]; then
+        echo "Kept your own $file"
+        continue
+      fi
+      text=$(cat "$home/portal/$file")
+      printf '%s\n' "${text/\"YOUR_VALIDATOR\"/"$validator"}" > "$folder/$file"
+      chown --reference="$folder" -- "$folder/$file"
+      chmod 644 -- "$folder/$file"
+    done
+    echo "Your payout page is in $folder. README.md there tells you how to style it."
+    ;;
   start) systemctl enable --now voterpay.timer && echo "Hourly payouts are on." ;;
   stop) systemctl disable --now voterpay.timer && echo "Hourly payouts are off." ;;
   logs) shift; exec journalctl -u voterpay --no-pager -o cat -n "${1:-60}" ;;
@@ -57,7 +78,7 @@ case "$1" in
     ;;
   status)
     if systemctl is-active --quiet voterpay.timer; then
-      echo "Hourly payouts: on"
+      echo "Hourly payouts: on, also after a restart of this machine"
     else
       echo "Hourly payouts: OFF (switch on with: voterpay start)"
     fi

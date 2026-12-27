@@ -2,18 +2,16 @@
 
 Every validator does things a little differently. Find the situation that fits yours.
 
-## Which wallet to pay from
+## Straight from your validator wallet
 
-**Straight from your validator wallet** is the easy way. Your rewards come in and your voters are paid from the same place, so you never have to top anything up. You can keep using the wallet as usual. If one of your own transactions gets in the way of a payout, Voterpay sorts it out in the next run.
+This is what we expect most validators to use. Voterpay runs on your validator's machine, your rewards come in and your voters are paid from the same wallet. You can keep using that wallet as usual. If one of your own transactions gets in the way of a payout, Voterpay sorts it out in the next run.
 
 Two things to know:
 
 - Don't vote for yourself with that same wallet. A payment to itself doesn't count, so everyone would see that you paid too little. Vote from another wallet.
 - The indexer lists your voters as funded by your validator. That's simply because the payouts come from your validator's address.
 
-**From a separate payout wallet** is the careful way. Only the money for a few payouts is on the machine, so a break-in costs you less. You do need to keep that wallet filled, by hand or with automatic top-ups.
-
-Automatic top-ups put the key of your validator wallet on the machine as well. Your risk is then the same as paying straight from it. What you gain is that your voters are paid from an address that isn't your validator's.
+It works exactly the same on a separate server or container.
 
 ## Send the rest to a vault
 
@@ -30,7 +28,7 @@ The whole balance goes, including ROOT you put in yourself. Do you keep savings 
 
 Your vault can vote for your validator. When you pay straight from your validator wallet, what the vault receives then also counts as its share.
 
-You need Voterpay to have the key of your validator wallet for this. So it works when you pay straight from it, or when you use automatic top-ups. Switch it on with `voterpay setup`, and use `voterpay plan` to see how much is ready to go.
+This works when you pay straight from your validator wallet. Switch it on with `voterpay setup`, and use `voterpay plan` to see how much is ready to go.
 
 ## Not enough money in the wallet
 
@@ -68,17 +66,13 @@ Your voters don't have to vote for a full interval. Someone who started halfway,
 
 Very occasionally the indexer knows that money is owed, but doesn't show to whom. Voterpay then pays everyone else and tells you how much is left.
 
-## Topping up by hand
+## A separate payout wallet
 
-This is the safest option with a separate wallet. You send ROOT to your payout wallet now and then, and Voterpay warns you when it's running low.
+Choose this if you don't want the key of your validator wallet on the machine at all, for example because you keep a lot in it. Voterpay makes a new wallet and pays from there. If someone breaks in, they can only take what's in that wallet.
 
-If there isn't enough for a full payout, nobody is paid until you top up. The next hourly run then pays everyone.
+You do have to fill it yourself now and then. Send enough for a few weeks, and Voterpay warns you when it's running low. If there isn't enough for a full payout, nobody is paid until you top up. The next hourly run then pays everyone.
 
-## Automatic top-up
-
-Don't want to think about it? Voterpay can take what it needs from your validator wallet. Switch it on with `voterpay setup`. It tops up in one run and pays in the next.
-
-The catch is that the key of your validator wallet is then on this machine too. If someone breaks in, they can take everything in that wallet. Have a look at [keys and risks](keys-and-risks.md) before you choose this.
+We left out automatic top-ups on purpose. They'd need the key of your validator wallet on a machine again, and then paying straight from that wallet is simpler.
 
 ## Minimum amount
 

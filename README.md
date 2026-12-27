@@ -2,7 +2,7 @@
 
 Voterpay is a companion tool that any IceRoot validator can use to pay voters their promised share. IceRoot's core network lets you publicly announce the percentage you will share with your voters, but it doesn't make the actual periodic payouts. That's the gap Voterpay fills.
 
-Set it up on your validator's node, or on a separate server or container. Tell it who you are, choose which wallet to pay from, and your voters get paid on time from then on. Voterpay is completely open source and free to use for every IceRoot validator.
+Install it on your validator's machine, give it the name of your validator and the key of the wallet to pay from, and your voters get paid on time from then on. Voterpay is completely open source and free to use for every IceRoot validator.
 
 > **Voterpay is in beta and runs on the public testnet. Don't use it on mainnet yet.** We want to get it ready for that, and [these are the steps left](docs/keys-and-risks.md#on-the-way-to-mainnet). It's a community tool, not made or approved by Mono Labs.
 
@@ -16,17 +16,11 @@ curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh |
 
 The installer checks what your machine needs, installs what's missing, and then walks you through a handful of questions. Most have an answer filled in already, so you can often just press Enter. It takes a few minutes.
 
-You need a Linux machine with systemd (tested on Ubuntu 22.04 and 24.04), and your own IceRoot relay and indexer that this machine can reach.
+You need Ubuntu 24.04 or Debian 13, the same systems [IceRoot recommends for a node](https://docs.iceroot.com/network/run-a-testnet-node/#1-requirements), and your own relay and indexer. If your node runs on another Linux system with systemd, Voterpay most likely does too.
 
-Rather read the script before you run it? Good habit:
+The last step is announcing your share, if you haven't yet. You do that with IceRoot's own mechanism: a transaction called `SHARE_DECLARE`, which tells the network which percentage you share, how often you pay and from which address. In IceRoot Desktop Wallet you find it under **More → Validator profile** ([IceRoot's guide](https://docs.iceroot.com/wallets/desktop/#validator-actions)). The installer shows you the address to fill in.
 
-```sh
-curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh -o install.sh
-less install.sh
-sudo bash install.sh
-```
-
-At the end you see which address to use in your `SHARE_DECLARE`, and you're done. The [quick start](docs/quick-start.md) takes you through it step by step.
+The [quick start](docs/quick-start.md) takes you through it step by step.
 
 ## What you get
 
@@ -38,25 +32,30 @@ At the end you see which address to use in your `SHARE_DECLARE`, and you're done
 - Keeps track of every payment, so a retry never pays anyone twice
 - Has built-in failsafes that catch indexer inconsistencies before any money moves
 - Sends you a Telegram message when a payout is done, or when something needs your attention
-- Lets you choose: pay straight from your validator wallet, or keep a separate payout wallet with optional automatic top-ups
+- Runs as a service that starts again by itself after a reboot
+- Makes a payout page for your own website, in your own style, if you want one
 
-## Choose how you pay
+## Where the money comes from
 
-| | Straight from your validator wallet | From a separate payout wallet |
-|---|---|---|
-| Good for you if | you want it simple | you want to limit your risk |
-| Topping up | never needed | by hand, or automatically |
-| If someone breaks into the machine | they can take your validator wallet | they can take the payout wallet, and your validator wallet too if you use automatic top-up |
+By default, Voterpay pays straight from your validator wallet. Your rewards come in there and your voters are paid from there, so you never have to top anything up.
 
-Both work just as well for your voters. The installer asks which one you want, and [the scenarios](docs/scenarios.md#which-wallet-to-pay-from) help you decide.
+The key of that wallet is then on the machine, so use a **vault** as well. Every day, after your voters are paid, what's left goes to another wallet of yours. Only the part that already belongs to your voters stays behind, so there's never much money on the machine. [Read how the vault works](docs/scenarios.md#send-the-rest-to-a-vault).
 
-With a **vault**, your validator wallet is emptied every day after your voters are paid. What's left goes to a wallet of your choice, and only the part that already belongs to your voters stays behind. So even if you pay straight from your validator wallet, there's never much money on the machine. [Read how the vault works](docs/scenarios.md#send-the-rest-to-a-vault).
+Would you rather keep the key of your validator wallet off the machine? Then choose [a separate payout wallet](docs/scenarios.md#a-separate-payout-wallet) that you fill yourself.
 
-You can run either one right on your validator's machine. Voterpay then works like an add-on to your node: it starts with the machine, finds your relay by itself and stays out of the way.
+## A payout page for your website
+
+```sh
+voterpay portal ~/payouts
+```
+
+This makes a small page where your voters see what you owe and paid, and can look up their own payouts. Put it on your website and change the colours, font and texts, or [let your AI tool do that](portal/README.md#ask-your-ai-tool). The page only reads public figures and has no keys.
 
 ## Everyday use
 
-Once it's installed, just type `voterpay` on your server. These are the commands you'll use most:
+Voterpay runs in the background as a systemd service, just like your node. It checks every hour whether your voters are owed something, and it comes back by itself after a reboot. So there's nothing you have to do.
+
+Want to take a look or change something? Type `voterpay` on your server. These are the commands you'll use most:
 
 | Type this | To |
 |---|---|
@@ -65,6 +64,7 @@ Once it's installed, just type `voterpay` on your server. These are the commands
 | `voterpay run` | Pay now instead of waiting for the next hourly run |
 | `voterpay address` | Look up your payout address |
 | `voterpay logs` | See what the last runs did |
+| `voterpay portal` | Make a payout page for your website |
 | `voterpay setup` | Change your settings, such as Telegram or your vault |
 | `voterpay update` | Get the newest version |
 | `voterpay stop` and `voterpay start` | Pause the hourly payouts and switch them back on |
@@ -82,9 +82,10 @@ That's it. Your wallet and settings stay exactly as they are. Voterpay never upd
 ## Good to know
 
 - [Quick start](docs/quick-start.md) takes you from nothing to your first payout.
-- [Scenarios](docs/scenarios.md) helps you choose a wallet, daily or weekly payouts, and how to top up.
+- [Scenarios](docs/scenarios.md) covers daily and weekly payouts, the vault, a separate wallet and moving to another machine.
 - [Configuration](docs/configuration.md) lists every setting, for when you want to fine-tune.
 - [Keys and risks](docs/keys-and-risks.md) is the one to read before you trust Voterpay with real money.
+- [Is it safe?](docs/is-it-safe.md) shows what Voterpay can touch and where to check that in the code. Give it to your AI assistant if you want a second opinion.
 - [Messages](docs/messages.md) explains what Voterpay is telling you and what to do about it.
 - [For voters](docs/for-voters.md) is a page you can share, so your voters can check their payouts themselves.
 

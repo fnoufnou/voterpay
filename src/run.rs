@@ -23,7 +23,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use heartwood_primitives::{Address, hex};
+use heartwood_primitives::hex;
 use serde_json::{Value, json};
 
 use crate::api::{Api, Block};
@@ -105,7 +105,6 @@ impl Report {
             ("Owed now", text("owed_total")),
             ("Voters to pay", self.facts.get("payments").and_then(Value::as_array).map(|p| p.len().to_string())),
             ("Payout balance", amount("payout_balance")),
-            ("Top-up balance", amount("top_up_balance")),
             ("Ready for your vault", amount("vault_next")),
         ];
         for (name, value) in lines {
@@ -621,13 +620,8 @@ impl Context<'_> {
         const LEAST: u128 = 1_000_000_000_000_000_000;
         let Some(vault) = &self.config.vault_address else { return Ok(()) };
         let to = self.chain.address(vault).map_err(|e| Error(format!("vault_address: {}", e.0)))?;
-        let top_up_key = match (&self.config.top_up_key_file, &self.config.top_up_passphrase_file) {
-            (Some(file), Some(passphrase)) => Some(PayoutKey::open(file, passphrase)?),
-            _ => None,
-        };
-        let source = top_up_key.as_ref().unwrap_or(key);
-        let from = source.address.to_text(self.chain.hrp());
-        if *vault == from || *vault == our {
+        let from = our.to_owned();
+        if *vault == from {
             return err("vault_address must be another wallet than the one that Voterpay pays from");
         }
         let declared = self.indexer.terms(&self.config.validator)?;
@@ -671,14 +665,13 @@ impl Context<'_> {
                 pool = pool.saturating_add(self.relay.produced_block(height)?.forger_payout);
             }
         }
-        let own = if top_up_key.is_some() { 0 } else { self.config.reserve };
-        let keep = plan::share_of(pool, share)?.saturating_add(self.config.vault_keep.max(own));
+        let keep = plan::share_of(pool, share)?.saturating_add(self.config.vault_keep.max(self.config.reserve));
         let height = self.next_height()?;
         let sign = |amount: u128| {
             signed_transfer(
                 self.chain,
                 height,
-                source,
+                key,
                 account.nonce + 1,
                 &[(to, amount)],
                 "to the vault",
@@ -792,9 +785,6 @@ impl Context<'_> {
         let needed = owed.total().saturating_add(fees).saturating_add(self.config.reserve);
         report.fact("balance", json!(account.balance.to_string()));
         report.fact("fees", json!(fees.to_string()));
-        if account.balance < needed && self.config.top_up_key_file.is_some() {
-            return self.top_up(&key.address, needed - account.balance, height, report);
-        }
         if account.balance < needed {
             return err(format!(
                 "the payout account holds {}, the batch needs {} ({} to voters, {} in fees, {} reserve). Top it up; \
@@ -834,63 +824,6 @@ impl Context<'_> {
             }
         }
         report.add(Level::Ok, "the batch is not final yet; the next run follows it");
-        Ok(())
-    }
-
-    /// Send what the payout account is short, plus `top_up_extra`, from the top-up account to
-    /// `payout`. Nothing is paid in this run: the next run finds the balance and pays. A top-up
-    /// still in the relay's pool is waited for, so that a slow inclusion never sends a second one.
-    fn top_up(&self, payout: &Address, short: u128, height: u32, report: &mut Report) -> Result<()> {
-        let (Some(key_file), Some(passphrase_file)) =
-            (&self.config.top_up_key_file, &self.config.top_up_passphrase_file)
-        else {
-            return err("no top-up account is configured");
-        };
-        let source = PayoutKey::open(key_file, passphrase_file)?;
-        let source_text = source.address.to_text(self.chain.hrp());
-        let account = self.relay.account(&source_text)?;
-        if account.mempool_nonce != account.nonce {
-            report.add(
-                Level::Ok,
-                format!("a transaction of the top-up account {source_text} is still in the pool; the next run pays"),
-            );
-            return Ok(());
-        }
-        let amount = short.saturating_add(self.config.top_up_extra);
-        let signed = signed_transfer(
-            self.chain,
-            height,
-            &source,
-            account.nonce + 1,
-            &[(*payout, amount)],
-            "payout top-up",
-            self.config.fee_percent,
-        )?;
-        if account.balance < amount.saturating_add(signed.fee) {
-            return err(format!(
-                "the top-up account {source_text} holds {}, the top-up needs {} and {} in fees",
-                root(account.balance),
-                root(amount),
-                root(signed.fee)
-            ));
-        }
-        let entry = Entry {
-            id: signed.id.clone(),
-            nonce: signed.nonce,
-            fee: signed.fee,
-            hex: hex::encode(&signed.bytes),
-            outputs: Vec::new(),
-            included_at: None,
-            former: Vec::new(),
-        };
-        if let Some((_, code)) = self.submit(&[&entry])?.first() {
-            return err(format!("the relay refused the top-up from {source_text}: {code}"));
-        }
-        report.fact("top_up", json!({ "from": source_text, "amount": amount.to_string(), "fee": signed.fee.to_string(), "id": signed.id }));
-        report.add(
-            Level::Ok,
-            format!("topped the payout account up with {} from {source_text}; the next run pays", root(amount)),
-        );
         Ok(())
     }
 
@@ -988,16 +921,8 @@ impl Context<'_> {
         }
         // The runway: the balance against the largest recent interval of these terms.
         let largest = intervals.iter().filter(|i| i.payout_address == our).map(|i| i.owed).max().unwrap_or(0);
-        let mut balance = self.relay.account(our)?.balance;
+        let balance = self.relay.account(our)?.balance;
         report.fact("payout_balance", json!(balance.to_string()));
-        if let (Some(key_file), Some(passphrase_file)) =
-            (&self.config.top_up_key_file, &self.config.top_up_passphrase_file)
-        {
-            let source = PayoutKey::open(key_file, passphrase_file)?.address.to_text(self.chain.hrp());
-            let source_balance = self.relay.account(&source)?.balance;
-            report.fact("top_up_balance", json!(source_balance.to_string()));
-            balance = balance.saturating_add(source_balance);
-        }
         // With a vault the wallet is emptied every day on purpose, and the rewards fill it again.
         if self.config.vault_address.is_none()
             && largest > 0

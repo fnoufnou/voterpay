@@ -26,11 +26,8 @@ Amounts are written in the smallest unit and between quotes: 1 ROOT is `"1000000
 | `runway_intervals` | no | 3, or 1 with `shared_wallet` | Warning when the balance covers fewer intervals |
 | `deadline_warning_hours` | no | 12 | Alarm when money is owed and the window closes within this time |
 | `max_indexer_lag_blocks` | no | 30 | How far the indexer can be behind the relay |
-| `top_up_key_file` | no | none | Key file of the account that fills the payout account |
-| `top_up_passphrase_file` | no | none | File with the passphrase of that key file |
-| `top_up_extra` | no | `"0"` | Extra amount in each top-up |
 | `shared_wallet` | no | `false` | `true` when you pay from a wallet you also use yourself, such as your validator wallet |
-| `vault_address` | no | none | Where the rest goes every day. It needs `shared_wallet` or automatic top-up |
+| `vault_address` | no | none | Where the rest goes every day. It needs `shared_wallet` |
 | `vault_keep` | no | 1 ROOT | What always stays in your validator wallet, on top of the voters' part |
 | `other_payout_addresses` | no | none | Payout addresses that you pay from elsewhere |
 
@@ -44,12 +41,18 @@ Only want to hear about problems? Set `NOTIFY_PAID=no` in that file. To switch t
 
 Prefer another channel? The messages go through the function `send` in [deploy/voterpay-notify](../deploy/voterpay-notify). An update puts the original back, so keep a copy of your version.
 
+## The service
+
+Voterpay runs as a systemd service, `voterpay.service`, which `voterpay.timer` starts every hour. IceRoot's own nodes use systemd as well. The installer switches the timer on, so it starts with the machine. Was the machine off at the hour? Then Voterpay runs as soon as it's back.
+
+Do you manage your programs with OxidePM or pm2? You don't need them here. They keep a program running all the time, while Voterpay does its work once an hour and stops. To start after a reboot, they use systemd too.
+
 ## Where everything is
 
 | Place | What's there |
 |---|---|
 | `/etc/voterpay` | Your settings and encrypted keys |
 | `/var/lib/voterpay` | Voterpay's memory: what is on its way and who has been paid |
-| `/opt/voterpay` | The program itself, and the compiler that builds it |
+| `/opt/voterpay` | The program itself, the compiler that builds it and the originals of your payout page |
 
 Two files in `/var/lib/voterpay` matter most. `pending.json` holds the transfers that aren't final yet, and `payouts.jsonl` is the record of all payouts. Don't edit or delete them, because they prevent paying someone twice.

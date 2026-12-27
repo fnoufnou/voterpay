@@ -10,7 +10,7 @@
 //! voterpay --config voterpay.json acknowledge   # silence final shortfalls you know of
 //! voterpay --config voterpay.json new-wallet --mnemonic-out F
 //!                                                 # make a payout wallet; F gets its 24 words
-//! voterpay --config voterpay.json import --mnemonic-file F [--expect ADDRESS] [--top-up]
+//! voterpay --config voterpay.json import --mnemonic-file F [--expect ADDRESS]
 //!                                                 # seal an account's phrase into key_file
 //! ```
 //!
@@ -85,9 +85,6 @@ enum Command {
         /// The highest account index of the phrase to try.
         #[arg(long, default_value_t = 20)]
         max_index: u32,
-        /// Write top_up_key_file instead of key_file.
-        #[arg(long)]
-        top_up: bool,
     },
 }
 
@@ -134,13 +131,9 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
         report.fact("address", json!(key.address.to_text(chain.hrp())));
         return Ok(());
     }
-    if let Command::Import { mnemonic_file, expect, max_index, top_up } = &cli.command {
+    if let Command::Import { mnemonic_file, expect, max_index } = &cli.command {
         let expect = expect.as_deref().map(|text| chain.address(text)).transpose()?;
-        let (key_file, passphrase_file) = match (top_up, &config.top_up_key_file, &config.top_up_passphrase_file) {
-            (false, _, _) => (&config.key_file, &config.passphrase_file),
-            (true, Some(key), Some(pass)) => (key, pass),
-            (true, _, _) => return err("the configuration has no top_up_key_file"),
-        };
+        let (key_file, passphrase_file) = (&config.key_file, &config.passphrase_file);
         let (index, key) = PayoutKey::import(mnemonic_file, expect.as_ref(), *max_index, key_file, passphrase_file)?;
         report.fact("address", json!(key.address.to_text(chain.hrp())));
         report.fact("account_index", json!(index));

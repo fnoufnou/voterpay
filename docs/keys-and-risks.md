@@ -14,8 +14,7 @@ IceRoot's own guide says that the wallet key doesn't belong on a node. If you pa
 
 - Paying from your validator wallet? Use a vault. Your rewards then leave the machine every day, and what isn't there can't be stolen.
 - Check the address of your vault carefully. What goes to a wrong address is gone.
-- Using a separate wallet? Keep a few payouts' worth of ROOT in it. Without automatic top-up, that's the most you can lose.
-- Automatic top-up puts the key of your validator wallet on this machine too, so the first tip applies as well.
+- Using a separate wallet? Keep a few payouts' worth of ROOT in it. That's the most you can lose.
 - Your key files are encrypted, but the passphrase is on the same machine. That protects a copy that ends up somewhere else. It doesn't stop someone who has full access to the machine.
 - Keep your 24 words on paper, away from any computer. Nobody who helps you will ever need them, so never share them or put them in an issue.
 - Use a separate payout wallet for Voterpay only. Sending something else from it can block a payout. Your validator wallet doesn't have this problem.

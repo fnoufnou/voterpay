@@ -8,12 +8,10 @@ Make sure you have:
 
 - a registered validator on the testnet
 - your own relay and indexer, running Heartwood Core v0.2.2 or a compatible release
-- a Linux machine with systemd and 3 GB of free disk space that can reach both
-- the 24 words of your validator wallet if you want to pay straight from it, or pen and paper for a new payout wallet
+- Ubuntu 24.04 or Debian 13, with 3 GB of free disk space
+- the 24 words of your validator wallet
 
-Your validator's own machine is fine, and so is a separate server or container. [Keys and risks](keys-and-risks.md#where-to-install-it) tells you the difference.
-
-If your relay and indexer are on another machine, let this one reach their API ports (17669 and 17670 on the testnet). Keep that connection on a private network, because the traffic isn't encrypted.
+Your validator's own machine is the easiest place. If your relay and indexer are on another machine, let this one reach their API ports (17669 and 17670 on the testnet). Keep that connection on a private network, because the traffic isn't encrypted.
 
 ## 1. Run the installer
 
@@ -25,24 +23,30 @@ It asks you for:
 
 - the addresses of your relay and indexer, which it tests right away
 - the name of your validator
-- which wallet to pay from: straight from your validator wallet, or from a separate one that it makes for you
-- automatic top-ups, if you chose a separate wallet
+- which wallet to pay from (press Enter for your validator wallet) and its 24 words
 - the address of your vault, if you want what's left to go to a wallet of your own every day
 - a Telegram bot, if you want messages on your phone
+- a folder for [your payout page](../portal/README.md), if you want one on your website
 
 Did something go wrong halfway, or did you change your mind? Type `voterpay setup` to go through the questions again. It keeps what you already filled in.
 
 ## 2. Announce your share
 
-The installer ends with the address you pay from. You can always look it up again with `voterpay address`.
+Your voters only count on a share that you announce on the network. IceRoot has its own transaction for that, `SHARE_DECLARE`. It costs 25 ROOT plus a small fee.
 
-Now open your validator wallet and send a `SHARE_DECLARE` with that address as the payout address. Did you already announce your share with the same address? Then skip this step.
+Open your validator wallet in IceRoot Desktop Wallet, choose **More → Validator profile** and declare your reward share ([IceRoot's guide](https://docs.iceroot.com/wallets/desktop/#validator-actions)). You fill in:
+
+- the percentage for your voters
+- how often you pay: every day or every 7 days
+- the payout address, which the installer shows at the end and `voterpay address` shows any time
+
+Did you already announce your share with the same address? Then skip this step.
 
 **Double-check the address if you use a separate wallet.** It's easy to fill in your validator's own address, and then your payouts don't count. You can correct it with a new announcement, but that takes at least 24 hours to kick in, so you'd miss your first interval.
 
 ## 3. Fill the payout wallet
 
-Paying from your validator wallet, or using automatic top-ups? Then you can skip this step.
+Paying from your validator wallet? Then you can skip this step.
 
 Otherwise, send enough ROOT for about three payouts, plus a little for the fees. As a guide: paying 340 voters costs around 0.3 ROOT in fees.
 
