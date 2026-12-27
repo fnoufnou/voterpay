@@ -17,14 +17,22 @@ Your validator's own machine is the easiest place. Voterpay reads your relay thr
 
 Many validators keep the machine that makes the blocks separate, with a relay in front of it. By default, a relay's API answers only on its own machine. Open it for this one machine:
 
-1. Give the API the private address of the relay, in the `heartwood-api` entry under the `relay` profile of its `app.json`:
+1. Give the API the private address of the relay, in the `heartwood-api` entry under the `relay` profile of its `app.json` (usually `~/.config/heartwood/testnet/app.json` of the user that runs the relay):
 
    ```json
    {"package": "heartwood-api", "options": {"server": {"http": {"host": "192.0.2.10"}}}}
    ```
 
-2. Let the firewall of the relay accept port 17669 only from the machine with Voterpay.
-3. Restart the relay, and give its address to the installer, such as `192.0.2.10:17669`.
+2. Let the firewall of the relay accept port 17669 only from the machine with Voterpay, here `192.0.2.20`. With `ufw`, that's one line. No firewall on the relay yet? [Set one up first](https://docs.iceroot.com/validators/hardening/#firewall-each-host), because otherwise your whole network can reach the API.
+
+   ```sh
+   sudo ufw allow from 192.0.2.20 to any port 17669 proto tcp
+   ```
+
+3. Restart the relay. Is it the only relay your validator connects to? Do it right after your validator made a block, so that you don't miss the next one.
+4. Run the installer. On your validator's machine it finds this address by itself. Elsewhere you fill it in, here `192.0.2.10:17669`.
+
+Do you have something else on the relay's machine that uses `127.0.0.1:17669`, such as a monitor? Give it the new address too.
 
 IceRoot advises to keep this API closed on a validator's relay, so open it for exactly this one machine and never to the internet. The connection isn't encrypted, so use a private network or a VPN. Your validator's own machine opens no ports for this.
 
@@ -34,9 +42,11 @@ IceRoot advises to keep this API closed on a validator's relay, so open it for e
 curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh | sudo bash
 ```
 
+Logged in as root? Leave out `sudo`.
+
 It asks you for:
 
-- the address of your relay, which it tests right away
+- the address of your relay (press Enter for the one it found), which it tests right away
 - the address of the indexer (press Enter for the one it found)
 - the name of your validator
 - which wallet to pay from (press Enter for your validator wallet) and its 24 words

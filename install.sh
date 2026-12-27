@@ -15,7 +15,7 @@ set -euo pipefail
 # Only root can write to what is installed, also on a machine with a loose default.
 umask 022
 
-VERSION=0.1.0-beta.6
+VERSION=0.1.0-beta.7
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay
@@ -177,6 +177,59 @@ api() { # address, route, fields
   curl -fsS -m 20 -H 'Content-Type: application/json' "$base/api$2" \
     -d "$(jq -nc --argjson fields "$3" '{network_identifier: {blockchain: "iceroot", network: "testnet"}} + $fields')" 2> /dev/null
 }
+# The relays that the validator on this machine connects to, as address:port of their API. They
+# come from the `app.json` of a node on this network. No other settings of the node are read.
+validator_relays() {
+  local file genesis
+  genesis=$(jq -r .genesisHash "$HOME_DIR/network/network.json")
+  find /home /root /var/lib /opt /srv /etc -maxdepth 7 -name app.json 2> /dev/null | while read -r file; do
+    [ "$(jq -r .genesisHash "${file%/*}/crypto/network.json" 2> /dev/null)" = "$genesis" ] || continue
+    # First a relay on this machine with an API address of its own, then the relays of the forger.
+    jq -r '[(.core, .relay | .plugins[]? | select(.package == "heartwood-api") | .options.server.http
+          | select(.host or .port) | {address: (.host // "127.0.0.1"), port}),
+        (.forger, .core | .plugins[]? | select(.package == "heartwood-forger") | .options.relays[]? | {address})]
+      | .[] | (.address | if . == "0.0.0.0" or . == "::" then "127.0.0.1" else . end) as $host
+      | (if $host | contains(":") then "[\($host)]" else $host end) + ":\(.port // 17669)"' "$file" 2> /dev/null || true
+  done | awk '!seen[$0]++'
+}
+# Sets FOUND_RELAY to the best suggestion: the relay on this machine, else the first relay of the
+# validator that answers, else its first relay.
+find_relay() {
+  local address first=
+  FOUND_RELAY=127.0.0.1:17669
+  if api "$FOUND_RELAY" /network/status '{}' > /dev/null; then return; fi
+  while read -r address; do
+    [ -n "$address" ] || continue
+    first=${first:-$address}
+    if api "$address" /network/status '{}' > /dev/null; then
+      first=$address
+      break
+    fi
+  done <<< "$(validator_relays)"
+  [ -n "$first" ] || return 0
+  FOUND_RELAY=$first
+  note "Found the relay of your validator in its settings: $first"
+}
+# What to do when the relay on another machine does not answer.
+relay_help() { # address
+  local host=${1%:*} here
+  host=${host//[\[\]]/}
+  case "$host" in 127.* | ::1 | '') return 0 ;; esac
+  here=$(ip route get "$host" 2> /dev/null | sed -n 's/.* src \([^ ]*\).*/\1/p' | head -n 1 || true)
+  cat <<T
+
+  That is normal the first time: the API of a relay only answers on its own machine until you
+  open it. Do this on the machine of your relay:
+
+    1. Set the host of heartwood-api to $host in its app.json.
+    2. Let its firewall accept port ${1##*:} only from ${here:-this machine}.
+    3. Restart the relay.
+
+  Step by step: $REPO/blob/main/docs/quick-start.md#is-your-relay-on-another-machine
+  Done? Answer n below, and press Enter to try the same address again.
+
+T
+}
 ask_node() { # variable, question, default, route
   local address
   while true; do
@@ -189,7 +242,7 @@ ask_node() { # variable, question, default, route
       break
     fi
     note "No answer from $address. Is it running, and may this machine reach it?"
-    [ "$4" = /indexer/status ] || note "Is your relay on another machine? See https://github.com/fnoufnou/voterpay/blob/main/docs/quick-start.md"
+    [ "$4" = /indexer/status ] || relay_help "$address"
     yes_no "Use this address anyway" n && break
   done
   printf -v "$1" '%s' "$address"
@@ -411,7 +464,9 @@ setup() {
   words_dir
   network_files
   note "Voterpay uses the relay that your validator uses already."
-  ask_node relay "Address of your relay" "$(v=$(setting relay); echo "${v:-127.0.0.1:17669}")" /network/status
+  FOUND_RELAY=$(setting relay)
+  [ -n "$FOUND_RELAY" ] || find_relay
+  ask_node relay "Address of your relay" "$FOUND_RELAY" /network/status
   RELAY=$relay
   indexer=$(setting indexer)
   if [ -z "$indexer" ]; then

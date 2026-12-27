@@ -50,7 +50,7 @@ The installer needs root for this:
 - `voterpay.service` and `voterpay.timer` in `/etc/systemd/system`
 - the users `voterpay` and `voterpay-build`, which can't log in
 
-To use the same network rules as your node, the installer searches a few folders for `milestones.json` and `network.json`, and copies them. It doesn't change your node.
+To use the same network rules as your node, the installer searches a few folders for `milestones.json` and `network.json`, and copies them. To suggest the address of your relay, it reads the addresses of your relays in `app.json`. It doesn't read your node's keys and it doesn't change your node.
 
 The payouts run as `voterpay`, and [the service](../deploy/voterpay.service) can only write to `/var/lib/voterpay`. The build runs as `voterpay-build`, which can't read your keys.
 

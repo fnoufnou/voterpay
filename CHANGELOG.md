@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0-beta.7 (2026-12-27)
+
+- The installer finds the relay of your validator by itself, so you can just press Enter.
+- Is that relay closed to this machine? Then the installer tells you exactly what to open, and for which address.
+- The quick start covers a validator with its relay on another machine from start to finish.
+
 ## 0.1.0-beta.6 (2026-12-27)
 
 Ready to run on the machine of your validator.
