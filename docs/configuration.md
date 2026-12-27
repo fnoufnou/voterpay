@@ -10,7 +10,7 @@ Amounts are written in the smallest unit and between quotes: 1 ROOT is `"1000000
 |---|---|---|---|
 | `validator` | yes | | The name of your validator |
 | `relay` | yes | | IP address and port of your relay's API |
-| `indexer` | yes | | IP address and port of your indexer's API |
+| `indexer` | yes | | IP address and port of your own indexer's API, or the `https://` address of a public one |
 | `crypto_dir` | yes | | Directory with `network.json` and `milestones.json` |
 | `key_file` | yes | | Encrypted key file of the payout account |
 | `passphrase_file` | yes | | File with the passphrase of that key file |
@@ -31,7 +31,7 @@ Amounts are written in the smallest unit and between quotes: 1 ROOT is `"1000000
 | `vault_keep` | no | 1 ROOT | What always stays in your validator wallet, on top of the voters' part |
 | `other_payout_addresses` | no | none | Payout addresses that you pay from elsewhere |
 
-Voterpay talks to your relay and indexer over plain HTTP, so keep them on the same machine or on a private network.
+Voterpay talks to your relay and your own indexer over plain HTTP, so keep them on the same machine or on a private network. It reads a public indexer over HTTPS only.
 
 ## Telegram
 

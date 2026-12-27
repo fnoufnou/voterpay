@@ -34,17 +34,17 @@ Did Voterpay send you a message, or does `voterpay status` show something you do
 | `the declared terms name payout address` | You announced a different address than Voterpay's. Send a new `SHARE_DECLARE` with the address from `voterpay address` |
 | `is still owed ... its window ends in` | Time is running out for this interval. Solve the other messages first, today |
 | `was not paid in full` | Time ran out and this can't be repaired. Find out why, tell your voters, then type `voterpay acknowledge` to silence the message |
-| `votes for its own validator` | You vote with the wallet you pay from, and a payment to itself doesn't count. Vote from another wallet |
+| `votes for its own validator` | You vote with your payout wallet, and a payment to itself doesn't count. Vote from another wallet |
 
-## Your relay and indexer
+## The relay and the indexer
 
 | You see | What to do |
 |---|---|
 | `the relay is not synced` or `the indexer is ... blocks behind` | Give it some time to catch up, or restart it |
-| `the indexer's list of votes does not show` | One or more voters can't be found, and everyone else is paid. Usually this passes. If it doesn't, check your indexer |
-| `Nothing is paid` | The indexer contradicts itself. If this doesn't pass, check your indexer |
-| `Check the indexer` | It asks for more than you promised. Don't pay by hand. Compare it with a public indexer, and rebuild its index if they differ |
-| `are not those of the relay` or `does not confirm that block` | Your relay and indexer disagree. Make sure both are on the same network and up to date |
+| `the indexer's list of votes does not show` | One or more voters can't be found, and everyone else is paid. Usually this passes. If it doesn't, check the indexer |
+| `Nothing is paid` | The indexer contradicts itself. If this doesn't pass, check the indexer |
+| `Check the indexer` | It asks for more than you promised. Don't pay by hand. Your own indexer? Compare it with the public one, and rebuild its index if they differ |
+| `are not those of the relay` or `does not confirm that block` | The relay and the indexer disagree. Make sure your nodes are on the same network and up to date |
 
 ## A payout that's stuck
 

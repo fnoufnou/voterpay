@@ -15,13 +15,14 @@ set -euo pipefail
 # Only root can write to what is installed, also on a machine with a loose default.
 umask 022
 
-VERSION=0.1.0-beta.5
+VERSION=0.1.0-beta.6
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay
 ETC=/etc/voterpay
 STATE=/var/lib/voterpay
 CONFIG=$ETC/voterpay.json
+PUBLIC_INDEXER=https://api-testnet.iceroot.com/indexer
 
 WORK='' WORDS=''
 cleanup() {
@@ -124,7 +125,8 @@ build() {
   mkdir "$WORK/cargo"
   chown -R voterpay-build:voterpay-build "$WORK/src" "$WORK/cargo"
   tools=$(dirname "$("$CARGO_HOME/bin/rustup" which --toolchain "$RUST" cargo)")
-  (cd "$WORK/src" && runuser -u voterpay-build -- env HOME="$WORK/cargo" CARGO_HOME="$WORK/cargo" PATH="$tools:$PATH" \
+  # With the lowest priority, so that a validator on this machine keeps making its blocks.
+  (cd "$WORK/src" && nice -n 19 runuser -u voterpay-build -- env HOME="$WORK/cargo" CARGO_HOME="$WORK/cargo" PATH="$tools:$PATH" \
     cargo build --release --locked < /dev/null > "$WORK/build.log" 2>&1) ||
     { tail -n 30 "$WORK/build.log" >&2; die "The build failed."; }
 
@@ -170,7 +172,9 @@ save_setting() { # key, value; an empty value removes the key
   mv "$new" "$CONFIG"
 }
 api() { # address, route, fields
-  curl -fsS -m 20 -H 'Content-Type: application/json' "http://$1/api$2" \
+  local base=$1
+  [[ "$base" == https://* ]] || base=http://$base
+  curl -fsS -m 20 -H 'Content-Type: application/json' "$base/api$2" \
     -d "$(jq -nc --argjson fields "$3" '{network_identifier: {blockchain: "iceroot", network: "testnet"}} + $fields')" 2> /dev/null
 }
 ask_node() { # variable, question, default, route
@@ -185,6 +189,7 @@ ask_node() { # variable, question, default, route
       break
     fi
     note "No answer from $address. Is it running, and may this machine reach it?"
+    [ "$4" = /indexer/status ] || note "Is your relay on another machine? See https://github.com/fnoufnou/voterpay/blob/main/docs/quick-start.md"
     yes_no "Use this address anyway" n && break
   done
   printf -v "$1" '%s' "$address"
@@ -246,8 +251,8 @@ wallet() {
 
     1  My validator wallet (most validators want this)
        Your rewards come in there and your voters are paid from there, so you never have to
-       top anything up. Voterpay needs the key of that wallet on this machine. With a vault,
-       which is the next question, there is never much money in it.
+       top anything up. With a vault, which is the next question, there is never much
+       money in it.
 
     2  A separate wallet that I fill myself
        The key of your validator wallet stays off this machine. You send ROOT to the payout
@@ -405,9 +410,16 @@ setup() {
   { : < /dev/tty; } 2> /dev/null || die "Voterpay is installed. Finish the setup in a terminal with: voterpay setup"
   words_dir
   network_files
+  note "Voterpay uses the relay that your validator uses already."
   ask_node relay "Address of your relay" "$(v=$(setting relay); echo "${v:-127.0.0.1:17669}")" /network/status
   RELAY=$relay
-  ask_node indexer "Address of your indexer" "$(v=$(setting indexer); echo "${v:-127.0.0.1:17670}")" /indexer/status
+  indexer=$(setting indexer)
+  if [ -z "$indexer" ]; then
+    # Your own indexer if there is one here, else IceRoot's.
+    indexer=127.0.0.1:17670
+    api "$indexer" /indexer/status '{}' > /dev/null || indexer=$PUBLIC_INDEXER
+  fi
+  ask_node indexer "Address of the indexer" "$indexer" /indexer/status
   while true; do
     ask name "Name of your validator" "$(setting validator)"
     [ -n "$name" ] || continue
@@ -446,17 +458,13 @@ setup() {
 T
   if [ "$(setting shared_wallet)" = true ]; then
     cat <<T
-  Two things to check:
-
-  1. Announce your share in IceRoot Desktop Wallet. Open your validator wallet, choose More,
-     Validator profile, and declare your reward share with this payout address:
+  One thing to check. Announce your share in IceRoot Desktop Wallet: open your validator
+  wallet, choose More, Validator profile, and declare your reward share with this payout
+  address:
 
      $address
 
-     Did you announce that already? Then there is nothing to do.
-
-  2. Don't vote for yourself with this wallet. A payment to itself doesn't count, so
-     everyone would see that you paid too little. Vote from another wallet.
+  Did you announce that already? Then there is nothing to do.
 
 T
   else

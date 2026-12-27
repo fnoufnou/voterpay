@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::api::Endpoint;
 use crate::{Error, Result, fail};
 
 /// The configuration.
@@ -40,7 +41,7 @@ pub struct Config {
     /// The relay's API (submissions, nonces, balance, pool).
     pub relay: SocketAddr,
     /// The indexer's API (measurements, searches).
-    pub indexer: SocketAddr,
+    pub indexer: Endpoint,
     /// The directory of the release's `network.json` and `milestones.json`.
     pub crypto_dir: PathBuf,
     /// The payout account's encrypted key file.
@@ -157,7 +158,7 @@ impl Config {
         let config = Config {
             validator: text("validator")?,
             relay: addr("relay")?,
-            indexer: addr("indexer")?,
+            indexer: text("indexer")?.parse().map_err(fail("indexer"))?,
             crypto_dir: text("crypto_dir")?.into(),
             key_file: text("key_file")?.into(),
             passphrase_file: text("passphrase_file")?.into(),
@@ -219,6 +220,18 @@ mod tests {
         let shared = Config::parse(&MINIMAL.replacen('{', r#"{ "shared_wallet": true,"#, 1)).unwrap();
         assert_eq!((shared.shared_wallet, shared.runway_intervals), (true, 1));
         assert!(Config::parse(&MINIMAL.replacen('{', r#"{ "vault_address": "tice1x","#, 1)).is_err());
+    }
+
+    #[test]
+    fn only_the_indexer_may_be_public_and_only_over_https() {
+        let with = |key: &str, old: &str, new: &str| {
+            Config::parse(&MINIMAL.replace(&format!("\"{key}\": \"{old}\""), &format!("\"{key}\": \"{new}\"")))
+        };
+        let public = with("indexer", "127.0.0.1:2", "https://api.example.org/indexer/").unwrap();
+        assert_eq!(public.indexer, Endpoint::Public("https://api.example.org/indexer".to_owned()));
+        assert!(with("indexer", "127.0.0.1:2", "http://api.example.org/indexer").is_err());
+        assert!(with("indexer", "127.0.0.1:2", "https://a b").is_err());
+        assert!(with("relay", "127.0.0.1:1", "https://api.example.org").is_err());
     }
 
     #[test]

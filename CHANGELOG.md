@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-beta.6 (2026-12-27)
+
+Ready to run on the machine of your validator.
+
+- You don't need your own indexer anymore. Voterpay reads IceRoot's public one and checks the total against your own relay.
+- Voterpay uses the relay your validator uses already, also when it's on another machine.
+- The build gets the lowest priority, so your validator keeps making its blocks.
+- The guides explain how to move from your own script to Voterpay.
+- No more advice about voting with your validator wallet, because IceRoot doesn't allow that anyway.
+
 ## 0.1.0-beta.5 (2026-12-27)
 
 Simpler to set up, and a page to show your voters.

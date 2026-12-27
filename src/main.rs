@@ -147,12 +147,12 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
     }
     let timeout = Duration::from_secs(30);
     let relay_http = Http { address: config.relay, timeout };
-    let indexer_http = Http { address: config.indexer, timeout };
+    let indexer_http = config.indexer.transport(timeout);
     let ctx = Context {
         config: &config,
         chain: &chain,
         relay: Api::new(&relay_http, &chain.name),
-        indexer: Api::new(&indexer_http, &chain.name),
+        indexer: Api::new(indexer_http.as_ref(), &chain.name),
     };
     let open_key = || PayoutKey::open(&config.key_file, &config.passphrase_file);
     match cli.command {

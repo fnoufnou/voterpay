@@ -6,10 +6,7 @@ Every validator does things a little differently. Find the situation that fits y
 
 This is what we expect most validators to use. Voterpay runs on your validator's machine, your rewards come in and your voters are paid from the same wallet. You can keep using that wallet as usual. If one of your own transactions gets in the way of a payout, Voterpay sorts it out in the next run.
 
-Two things to know:
-
-- Don't vote for yourself with that same wallet. A payment to itself doesn't count, so everyone would see that you paid too little. Vote from another wallet.
-- The indexer lists your voters as funded by your validator. That's simply because the payouts come from your validator's address.
+IceRoot also shows how much of a validator's vote weight comes from addresses that its wallet sent money to. If you pay straight from your validator wallet, the voters you pay count there. That figure doesn't affect your rank or rewards.
 
 It works exactly the same on a separate server or container.
 
@@ -68,11 +65,17 @@ Very occasionally the indexer knows that money is owed, but doesn't show to whom
 
 ## A separate payout wallet
 
-Choose this if you don't want the key of your validator wallet on the machine at all, for example because you keep a lot in it. Voterpay makes a new wallet and pays from there. If someone breaks in, they can only take what's in that wallet.
+Choose this if you'd rather not use your validator wallet for payouts, for example because you keep a lot in it. Voterpay makes a new wallet and pays from there.
 
 You do have to fill it yourself now and then. Send enough for a few weeks, and Voterpay warns you when it's running low. If there isn't enough for a full payout, nobody is paid until you top up. The next hourly run then pays everyone.
 
-We left out automatic top-ups on purpose. They'd need the key of your validator wallet on a machine again, and then paying straight from that wallet is simpler.
+There are no automatic top-ups. If you want to be hands-off, paying straight from your validator wallet is simpler.
+
+## Your own indexer
+
+You don't need one. IceRoot's public indexer measures all validators, and it's what your voters look at too. If it's unreachable for a while, Voterpay tries again every hour.
+
+Would you rather depend on nobody? Set up your own with [IceRoot's guide](https://docs.iceroot.com/network/run-an-indexer/) and fill in its address with `voterpay setup`. With several hundred voters, that also makes a payout run a lot faster.
 
 ## Minimum amount
 
@@ -82,7 +85,9 @@ We'd leave it at `"0"`. An extra voter in a transfer costs next to nothing.
 
 ## Changing your payout address
 
-You need this when you switch between your validator wallet and a separate one, too. Every interval must be paid from the address that applied at the time, so for a while you need both:
+Moving from your own script to Voterpay with another address? Announce the new address, and leave your script running until it has paid the last interval of the old one. After that, switch it off. Voterpay pays only the intervals of its own address, so the two never pay the same one.
+
+Switching between your validator wallet and a separate one works the same way. Every interval must be paid from the address that applied at the time, so for a while you need both. With two Voterpay wallets, that goes like this:
 
 1. Make a second configuration, with its own key file and its own `state_dir`.
 2. Add the new address to `other_payout_addresses` in the first configuration, and the old address in the second.

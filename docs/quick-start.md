@@ -7,11 +7,26 @@ Setting up takes about fifteen minutes. After that you wait for the network: wit
 Make sure you have:
 
 - a registered validator on the testnet
-- your own relay and indexer, running Heartwood Core v0.2.2 or a compatible release
+- the relay that your validator uses, running Heartwood Core v0.2.2 or a compatible release
 - Ubuntu 24.04 or Debian 13, with 3 GB of free disk space
 - the 24 words of your validator wallet
 
-Your validator's own machine is the easiest place. If your relay and indexer are on another machine, let this one reach their API ports (17669 and 17670 on the testnet). Keep that connection on a private network, because the traffic isn't encrypted.
+Your validator's own machine is the easiest place. Voterpay reads your relay through its API. With a relay on the same machine, that works right away.
+
+### Is your relay on another machine?
+
+Many validators keep the machine that makes the blocks separate, with a relay in front of it. By default, a relay's API answers only on its own machine. Open it for this one machine:
+
+1. Give the API the private address of the relay, in the `heartwood-api` entry under the `relay` profile of its `app.json`:
+
+   ```json
+   {"package": "heartwood-api", "options": {"server": {"http": {"host": "192.0.2.10"}}}}
+   ```
+
+2. Let the firewall of the relay accept port 17669 only from the machine with Voterpay.
+3. Restart the relay, and give its address to the installer, such as `192.0.2.10:17669`.
+
+IceRoot advises to keep this API closed on a validator's relay, so open it for exactly this one machine and never to the internet. The connection isn't encrypted, so use a private network or a VPN. Your validator's own machine opens no ports for this.
 
 ## 1. Run the installer
 
@@ -21,7 +36,8 @@ curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh |
 
 It asks you for:
 
-- the addresses of your relay and indexer, which it tests right away
+- the address of your relay, which it tests right away
+- the address of the indexer (press Enter for the one it found)
 - the name of your validator
 - which wallet to pay from (press Enter for your validator wallet) and its 24 words
 - the address of your vault, if you want what's left to go to a wallet of your own every day

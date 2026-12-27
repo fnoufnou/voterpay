@@ -16,7 +16,9 @@ curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh |
 
 The installer checks what your machine needs, installs what's missing, and then walks you through a handful of questions. Most have an answer filled in already, so you can often just press Enter. It takes a few minutes.
 
-You need Ubuntu 24.04 or Debian 13, the same systems [IceRoot recommends for a node](https://docs.iceroot.com/network/run-a-testnet-node/#1-requirements), and your own relay and indexer. If your node runs on another Linux system with systemd, Voterpay most likely does too.
+You need Ubuntu 24.04 or Debian 13, the same systems [IceRoot recommends for a node](https://docs.iceroot.com/network/run-a-testnet-node/#1-requirements). If your node runs on another Linux system with systemd, Voterpay most likely does too.
+
+Voterpay uses the relay that your validator uses already. It gets the figures per voter from IceRoot's public indexer, and checks the total against your own relay before it pays. Do you run an indexer yourself? Then Voterpay uses that one.
 
 The last step is announcing your share, if you haven't yet. You do that with IceRoot's own mechanism: a transaction called `SHARE_DECLARE`, which tells the network which percentage you share, how often you pay and from which address. In IceRoot Desktop Wallet you find it under **More → Validator profile** ([IceRoot's guide](https://docs.iceroot.com/wallets/desktop/#validator-actions)). The installer shows you the address to fill in.
 
@@ -39,9 +41,9 @@ The [quick start](docs/quick-start.md) takes you through it step by step.
 
 By default, Voterpay pays straight from your validator wallet. Your rewards come in there and your voters are paid from there, so you never have to top anything up.
 
-The key of that wallet is then on the machine, so use a **vault** as well. Every day, after your voters are paid, what's left goes to another wallet of yours. Only the part that already belongs to your voters stays behind, so there's never much money on the machine. [Read how the vault works](docs/scenarios.md#send-the-rest-to-a-vault).
+Add a **vault** and what's left goes to another wallet of yours every day, after your voters are paid. Only the part that already belongs to your voters stays behind. [Read how the vault works](docs/scenarios.md#send-the-rest-to-a-vault).
 
-Would you rather keep the key of your validator wallet off the machine? Then choose [a separate payout wallet](docs/scenarios.md#a-separate-payout-wallet) that you fill yourself.
+You can also pay from [a separate payout wallet](docs/scenarios.md#a-separate-payout-wallet) that you fill yourself. [Keys and risks](docs/keys-and-risks.md) helps you choose, and shows where Voterpay follows IceRoot's documentation and where it differs.
 
 ## A payout page for your website
 
@@ -91,7 +93,7 @@ That's it. Your wallet and settings stay exactly as they are. Voterpay never upd
 
 ## How it works
 
-Every hour, Voterpay asks your indexer what each voter is owed. Before it pays, it checks that amount against the blocks on your own relay. If your indexer asks for more than you promised, Voterpay stops and tells you.
+Every hour, Voterpay asks the indexer what each voter is owed. Before it pays, it checks the total against the blocks on your own relay. If the indexer asks for more than you promised, Voterpay stops and tells you.
 
 If it all adds up, Voterpay signs the transfers, saves them to disk, sends them and waits until they're final. Because they're saved first, it can pick up where it left off after a crash or a reboot.
 

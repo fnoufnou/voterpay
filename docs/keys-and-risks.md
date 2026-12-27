@@ -4,18 +4,30 @@ Voterpay handles your money and your promise to your voters, so take five minute
 
 ## Where to install it
 
-Your validator's own machine works fine and is the least hassle. With a separate server or container, a break-in on one machine doesn't give away the other. It's your call.
+Your validator's own machine works fine and is the least hassle. A separate server or container works too.
 
 Your validator has a consensus key to sign blocks. That key can't pay anyone, so Voterpay doesn't need it. To pay, it needs the 24 words of the wallet that holds the money.
 
-IceRoot's own guide says that the wallet key doesn't belong on a node. If you pay from your validator wallet on your validator's machine, you choose convenience over that advice. Voterpay runs as its own user and encrypts the key, but someone with full control of the machine can get to it.
+**Know this before you choose.** IceRoot's advice is to [keep the key of your validator wallet off every server](https://docs.iceroot.com/validators/hardening/#separate-the-keys), because someone who gets full control of a machine can take the wallets on it. Paying straight from your validator wallet differs from that advice: more convenience, a bit more risk. A relay in front of your validator, a vault and an up-to-date system keep that risk small. With a separate payout wallet you follow the advice.
+
+## How this compares to IceRoot's documentation
+
+IceRoot describes what is measured and leaves most of the payout itself to you. It hasn't reviewed or approved Voterpay.
+
+| Topic | IceRoot's documentation | Voterpay |
+|---|---|---|
+| Paying your voters | [From the announced address, within the interval or the one after it](https://docs.iceroot.com/reference/whitepaper/#reward-sharing) | The same |
+| Interval | [1 or 7 days](https://docs.iceroot.com/reference/whitepaper/#reward-sharing) | The same |
+| Size of a transfer | [Up to 256 recipients](https://docs.iceroot.com/reference/whitepaper/#reward-sharing) | The same |
+| Consensus key | [Only on the machine that makes the blocks](https://docs.iceroot.com/validators/hardening/#separate-the-keys) | Never asked for or used |
+| Key of your validator wallet | [Off every server](https://docs.iceroot.com/validators/hardening/#separate-the-keys) | Differs if you pay straight from that wallet, the same with a separate payout wallet |
+| API of a validator's relay | [Only reachable from the relay machine itself](https://docs.iceroot.com/validators/hardening/) | The same with the relay on the same machine. Differs if you open it for a Voterpay on another machine |
 
 ## Keeping your keys safe
 
 - Paying from your validator wallet? Use a vault. Your rewards then leave the machine every day, and what isn't there can't be stolen.
 - Check the address of your vault carefully. What goes to a wrong address is gone.
-- Using a separate wallet? Keep a few payouts' worth of ROOT in it. That's the most you can lose.
-- Your key files are encrypted, but the passphrase is on the same machine. That protects a copy that ends up somewhere else. It doesn't stop someone who has full access to the machine.
+- Using a separate wallet? Keep a few payouts' worth of ROOT in it, not more.
 - Keep your 24 words on paper, away from any computer. Nobody who helps you will ever need them, so never share them or put them in an issue.
 - Use a separate payout wallet for Voterpay only. Sending something else from it can block a payout. Your validator wallet doesn't have this problem.
 
@@ -28,8 +40,8 @@ IceRoot's own guide says that the wallet key doesn't belong on a node. If you pa
 
 ## What it can't catch
 
-- **An indexer that divides the money wrongly.** Voterpay checks the total, but not each voter's part. Use your own indexer.
-- **A relay that lies about blocks.** The check on the total depends on it, so use your own relay too.
+- **An indexer that divides the money wrongly.** Voterpay checks the total against your own relay, but not each voter's part. So if the indexer is wrong, the share of one or two intervals can go to the wrong voters. It can never ask for more than you promised. By default this is IceRoot's public indexer, and you can use your own.
+- **A relay that lies about blocks.** The check on the total depends on it, so Voterpay only accepts a relay of your own.
 - **Losing Voterpay's memory.** If `/var/lib/voterpay` is gone, Voterpay asks the indexer again who has been paid. Wait at least 120 blocks before you start it, so that nothing is still on its way.
 - **Paying too late.** Once the time for an interval is up, a missed payout can't be repaired and stays visible to everyone.
 

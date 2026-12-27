@@ -44,12 +44,12 @@ fn main() {
     let chain = Chain::load(&normal.crypto_dir).expect("chain");
     assert!(chain.name.starts_with("devnet"), "for a development network only");
     let relay_http = Http { address: normal.relay, timeout: Duration::from_secs(30) };
-    let indexer_http = Http { address: normal.indexer, timeout: Duration::from_secs(30) };
+    let indexer_http = normal.indexer.transport(Duration::from_secs(30));
     let context = |config| Context {
         config,
         chain: &chain,
         relay: Api::new(&relay_http, &chain.name),
-        indexer: Api::new(&indexer_http, &chain.name),
+        indexer: Api::new(indexer_http.as_ref(), &chain.name),
     };
     let ctx = context(&normal);
     let seed = Zeroizing::new(hex::decode_array::<32>(&args[5]).expect("seed"));

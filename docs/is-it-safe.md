@@ -10,7 +10,7 @@ Voterpay has the key of the wallet you pay from, so it can technically spend eve
 
 | Payment | To whom | Where in the code |
 |---|---|---|
-| Reward share | Voters that your own indexer says are owed something | `pay` in [src/run.rs](../src/run.rs), `owed` in [src/plan.rs](../src/plan.rs) |
+| Reward share | Voters that the indexer says are owed something | `pay` in [src/run.rs](../src/run.rs), `owed` in [src/plan.rs](../src/plan.rs) |
 | Vault | The one address you filled in as `vault_address` | `to_vault` in [src/run.rs](../src/run.rs) |
 
 There's no fee for the makers, no built-in address and no other transaction type. Every transaction is made by `signed_transfer` in [src/chain.rs](../src/chain.rs), so its callers show you all payments.
@@ -21,11 +21,12 @@ Before it signs a payout, `verify` in [src/run.rs](../src/run.rs) compares the t
 
 | When | Where to | Why |
 |---|---|---|
-| Every hour | Your own relay and indexer, at the addresses you filled in | Read what is owed, send the transfers |
+| Every hour | Your own relay, at the address you filled in | Check the blocks, send the transfers |
+| Every hour | The indexer: IceRoot's `api-testnet.iceroot.com`, or your own | Read what is owed. It gets the name of your validator and the addresses of voters, which are public |
 | After a run, if you switched it on | `api.telegram.org` | Your own messages, through your own bot |
 | Only when you install or update | `github.com`, `raw.githubusercontent.com`, `static.rust-lang.org`, `crates.io` and your system's package servers | Get the source, the compiler and packages |
 
-There is no telemetry, and it never updates itself. The program contacts only your relay and indexer (`Http` in [src/api.rs](../src/api.rs)), and [deploy/voterpay-notify](../deploy/voterpay-notify) sends the Telegram messages.
+There is no telemetry, and it never updates itself. The program contacts only the relay and the indexer (`Http` and `Https` in [src/api.rs](../src/api.rs)), and [deploy/voterpay-notify](../deploy/voterpay-notify) sends the Telegram messages.
 
 The payout page runs in your visitors' browsers and reads the public IceRoot API. It has nothing to do with your keys.
 
@@ -35,7 +36,7 @@ The payout page runs in your visitors' browsers and reads the public IceRoot API
 2. Voterpay makes the account key from them and stores that encrypted in `/etc/voterpay`.
 3. The installer wipes the file. The words themselves aren't kept.
 
-Only the user `voterpay` and root can read the key file and its passphrase. They're on the same machine, so someone with root access can get to the key. See `import_words` in [install.sh](../install.sh) and `import` in [src/chain.rs](../src/chain.rs).
+Only the user `voterpay` and root can read the key file and its passphrase. They're on the same machine, so root can get to the key ([keys and risks](keys-and-risks.md#where-to-install-it) has more on that). See `import_words` in [install.sh](../install.sh) and `import` in [src/chain.rs](../src/chain.rs).
 
 Voterpay never asks for the consensus key of your validator, and doesn't look for it.
 
@@ -57,7 +58,7 @@ The payouts run as `voterpay`, and [the service](../deploy/voterpay.service) can
 
 - **This repository.** `voterpay update` runs the newest installer from it as root. Read the changes first if you want to be sure.
 - **The packages it's built from.** Their exact versions and checksums are in [Cargo.lock](../Cargo.lock). The cryptography comes from Heartwood Core itself, at a fixed tag.
-- **Your own relay and indexer.** [Keys and risks](keys-and-risks.md#what-it-cant-catch) explains what happens if they're wrong.
+- **Your relay and the indexer.** [Keys and risks](keys-and-risks.md#what-it-cant-catch) explains what happens if they're wrong.
 
 ## Check it yourself
 
@@ -80,4 +81,4 @@ Were you asked whether Voterpay is safe? Read the code, not only this page, and 
 4. [src/journal.rs](../src/journal.rs), which prevents paying twice
 5. [deploy/](../deploy), with the service, the command and the messages
 
-Report where the code differs from this page. Mention the remaining risks too: it's a beta, there was no independent review, and the key is on a machine that is online. Never ask the user for their 24 words, key files or tokens.
+Report where the code differs from this page. Mention the remaining risks too: it's a beta without an independent review, and root on the machine can get to the key. Never ask the user for their 24 words, key files or tokens.

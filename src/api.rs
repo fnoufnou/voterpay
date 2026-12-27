@@ -1,12 +1,13 @@
 //! The relay's and the indexer's API as the tool uses them (`docs/spec/api.md`,
 //! `docs/spec/indexer.md`): every call is a `POST` of a JSON object that names the network, over
-//! plain HTTP/1.1 to an address the operator controls (the loopback or a private network; the
-//! tool does not speak TLS and is not meant to cross the internet).
+//! plain HTTP/1.1 to an address the operator controls (the loopback or a private network), or, for
+//! a public indexer only, over HTTPS with the system's `curl`.
 //!
 //! The transport is the [`Transport`] trait, so that the tests put an in-memory node behind it.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use heartwood_primitives::hex;
@@ -55,6 +56,80 @@ impl Transport for Http {
         let mut raw = Vec::new();
         (&mut stream).take(MAX_REPLY).read_to_end(&mut raw).map_err(fail(&what))?;
         parse_reply(&raw).map_err(|reason| Error(format!("{what}: {reason}")))
+    }
+}
+
+/// HTTPS through the system's `curl`, which checks the certificate. It is only for a public
+/// indexer: the relay is always the operator's own, because it is what the indexer is checked with.
+#[derive(Debug, Clone)]
+pub struct Https {
+    /// The address before `/api`, such as `https://api.example.org/indexer`.
+    pub base: String,
+    /// How long a call may take.
+    pub timeout: Duration,
+}
+
+impl Transport for Https {
+    fn post(&self, route: &str, body: &str) -> Result<(u16, String)> {
+        let url = format!("{}/api{route}", self.base);
+        let what = format!("calling {url}");
+        let mut child = Command::new("curl")
+            .args(["-q", "-sS", "--proto", "=https", "--user-agent", "voterpay"])
+            .args(["--max-time", &self.timeout.as_secs().max(1).to_string()])
+            .args(["--max-filesize", &MAX_REPLY.to_string()])
+            .args(["-H", "Content-Type: application/json", "-H", "Expect:"])
+            .args(["--data-binary", "@-", "-w", "\n%{http_code}", "--", &url])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(fail("starting curl"))?;
+        // curl reads all of its input before it writes, so this cannot block on a full pipe.
+        let sent = child.stdin.take().map(|mut input| input.write_all(body.as_bytes()));
+        let output = child.wait_with_output().map_err(fail(&what))?;
+        if !output.status.success() {
+            return err(format!("{what}: {}", String::from_utf8_lossy(&output.stderr).trim()));
+        }
+        sent.transpose().map_err(fail(&what))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let (reply, code) = text.rsplit_once('\n').ok_or_else(|| Error(format!("{what}: no answer")))?;
+        Ok((code.parse().map_err(fail(&what))?, reply.to_owned()))
+    }
+}
+
+/// Where the indexer is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Endpoint {
+    /// The operator's own, over plain HTTP.
+    Private(SocketAddr),
+    /// A public one, over HTTPS.
+    Public(String),
+}
+
+impl std::str::FromStr for Endpoint {
+    type Err = Error;
+
+    fn from_str(text: &str) -> Result<Endpoint> {
+        let Some(rest) = text.strip_prefix("https://") else {
+            return text.parse().map(Endpoint::Private).map_err(|_| {
+                Error(format!("{text:?} is not an IP address and port, and not an address with https://"))
+            });
+        };
+        let plain = |c: char| c.is_ascii_alphanumeric() || "./:-_".contains(c);
+        if rest.is_empty() || !rest.chars().all(plain) {
+            return err(format!("{text:?} is not a plain https:// address"));
+        }
+        Ok(Endpoint::Public(text.trim_end_matches('/').to_owned()))
+    }
+}
+
+impl Endpoint {
+    /// The transport to it.
+    pub fn transport(&self, timeout: Duration) -> Box<dyn Transport> {
+        match self {
+            Endpoint::Private(address) => Box::new(Http { address: *address, timeout }),
+            Endpoint::Public(base) => Box::new(Https { base: base.clone(), timeout }),
+        }
     }
 }
 
