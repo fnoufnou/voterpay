@@ -55,4 +55,4 @@ Do you manage your programs with OxidePM or pm2? You don't need them here. They 
 | `/var/lib/voterpay` | Voterpay's memory: what is on its way and who has been paid |
 | `/opt/voterpay` | The program itself, the compiler that builds it and the originals of your payout page |
 
-Two files in `/var/lib/voterpay` matter most. `pending.json` holds the transfers that aren't final yet, and `payouts.jsonl` is the record of all payouts. Don't edit or delete them, because they prevent paying someone twice.
+Two files in `/var/lib/voterpay` matter most. `pending.json` holds the transfers that aren't final yet, and `payouts.jsonl` is the record of all payouts. Don't edit or delete them, because they prevent paying someone twice. A third file, `reading.jsonl`, only saves time: it holds the figures per voter while a run collects them.

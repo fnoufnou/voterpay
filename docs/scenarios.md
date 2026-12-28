@@ -75,7 +75,13 @@ There are no automatic top-ups. If you want to be hands-off, paying straight fro
 
 You don't need one. IceRoot's public indexer measures all validators, and it's what your voters look at too. If it's unreachable for a while, Voterpay tries again every hour.
 
-Would you rather depend on nobody? Set up your own with [IceRoot's guide](https://docs.iceroot.com/network/run-an-indexer/) and fill in its address with `voterpay setup`. With several hundred voters, that also makes a payout run a lot faster.
+Would you rather depend on nobody? Set up your own with [IceRoot's guide](https://docs.iceroot.com/network/run-an-indexer/) and fill in its address with `voterpay setup`.
+
+## Thousands of voters
+
+The indexer tells what is owed for one voter at a time, and the public one needs a second or two for each. So with 1,500 voters a payout run takes about half an hour to 45 minutes. That's fine, because you have a full interval to pay. If a run is interrupted, the next one continues where it was.
+
+Do you have more voters than that? Then please set up your own indexer. It's faster for you, and you leave the public one free for everybody else.
 
 ## Minimum amount
 

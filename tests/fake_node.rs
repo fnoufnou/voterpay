@@ -67,6 +67,13 @@ struct Node {
     forgetful: bool,
     /// The indexer's list of votes leaves this voter out.
     hidden: Option<String>,
+    /// Voters that voted for the first time after the interval.
+    late: Vec<String>,
+    /// How many questions about one voter were answered, and after how many the indexer stops.
+    asked: usize,
+    stops_after: usize,
+    /// Someone pays by hand from the same wallet, once this many voters were asked for.
+    paid_by_hand_after: usize,
     submissions: usize,
 }
 
@@ -195,12 +202,19 @@ impl Node {
                 ok(Node::page(q, "terms", rows))
             }
             "/validator/sharing" => {
+                if q["voter"].is_string() {
+                    if self.asked >= self.stops_after {
+                        return (500, json!({ "message": "stopped", "retriable": false }));
+                    }
+                    self.asked += 1;
+                }
                 let height = q["block_identifier"]["index"].as_u64().unwrap();
                 let (at, credits) = (self.time(height), self.credits(height));
                 let mut rows = Vec::new();
                 for i in self.intervals.iter().rev().filter(|i| self.end(i) <= at) {
                     let expected: u128 = i.voters.values().sum();
                     let credited: u128 = credits.iter().filter(|((s, _), _)| *s == i.start).map(|(_, v)| v).sum();
+                    let credited = credited + if self.asked >= self.paid_by_hand_after { 5 } else { 0 };
                     let closed = self.end(i) + self.days * DAY <= at;
                     let mut row = json!({ "state": if closed { "closed" } else { "settling" }, "start_ms": i.start,
                         "start_seconds": (i.start - self.epoch) / 1000, "end_ms": self.end(i),
@@ -233,9 +247,17 @@ impl Node {
                 let rows = voters
                     .into_iter()
                     .filter(|v| q["voter"].as_str().is_none_or(|w| w == *v))
-                    .map(|v| json!({ "voter": v, "timestamp": self.epoch, "votes": [{ "validator": "myvalidator" }] }))
+                    .map(|v| (v, self.epoch))
+                    .chain(self.late.iter().map(|v| (v, self.time(self.tip))))
+                    .map(|(v, at)| json!({ "voter": v, "timestamp": at, "votes": [{ "validator": "myvalidator" }] }))
                     .collect();
                 ok(Node::page(q, "votes", rows))
+            }
+            "/validator/voters" => {
+                let mut voters: Vec<&String> = self.intervals.iter().flat_map(|i| i.voters.keys()).collect();
+                voters.sort();
+                voters.dedup();
+                ok(Node::page(q, "voters", voters.into_iter().map(|v| json!({ "address": v })).collect()))
             }
             "/search/transactions" => {
                 let id = q.pointer("/transaction_identifier/hash").and_then(Value::as_str);
@@ -396,6 +418,10 @@ impl World {
             refuse: None,
             forgetful: false,
             hidden: None,
+            late: Vec::new(),
+            asked: 0,
+            stops_after: usize::MAX,
+            paid_by_hand_after: usize::MAX,
             submissions: 0,
         };
         World { wire: Wire(RefCell::new(node)), chain, config, key, our, dir }
@@ -566,6 +592,67 @@ fn a_voter_that_is_not_found_is_reported_and_the_others_are_paid() {
     w.mine();
     assert_eq!(w.run().level(), Level::Ok);
     assert_eq!(w.wire.0.borrow().ledger[1].outputs.len(), 1);
+    w.assert_paid_once();
+}
+
+#[test]
+fn an_interrupted_reading_goes_on_where_it_was() {
+    let w = World::new("interrupted", 250, 1, 2 * HOUR);
+    w.wire.0.borrow_mut().stops_after = 180;
+    has(&w.run(), Level::Critical, "stopped");
+    assert!(!w.pending(), "nothing is paid from half a reading");
+    // The last line was cut off when the machine stopped: that voter is asked again.
+    let file = w.dir.join("reading.jsonl");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, &text[..text.len() - 9]).unwrap();
+    w.wire.0.borrow_mut().stops_after = usize::MAX;
+    w.run();
+    assert_eq!(w.wire.0.borrow().asked, 180 + 71);
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_kept_figure_that_is_wrong_pays_nobody_and_is_read_again() {
+    let w = World::new("wrong", 5, 1, 2 * HOUR);
+    w.wire.0.borrow_mut().stops_after = 3;
+    w.run();
+    let file = w.dir.join("reading.jsonl");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, text.replace("\"1000000000000000\"", "\"9000000000000000\"")).unwrap();
+    assert_ne!(std::fs::read_to_string(&file).unwrap(), text);
+    w.wire.0.borrow_mut().stops_after = usize::MAX;
+    assert_eq!(w.run().level(), Level::Critical);
+    assert!(!w.pending());
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_payment_by_hand_during_the_reading_stops_this_run() {
+    let w = World::new("byhand", 5, 1, 2 * HOUR);
+    w.wire.0.borrow_mut().paid_by_hand_after = 4;
+    has(&w.run(), Level::Warn, "changed while they were read");
+    assert!(!w.pending());
+    w.wire.0.borrow_mut().paid_by_hand_after = usize::MAX;
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn voters_that_came_after_the_interval_are_not_asked_for() {
+    let w = World::new("late", 5, 1, 2 * HOUR);
+    let late = (1000..1300).map(|n| voter(&w.chain, n)).collect();
+    w.wire.0.borrow_mut().late = late;
+    w.run();
+    assert_eq!(w.wire.0.borrow().asked, 5);
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
     w.assert_paid_once();
 }
 

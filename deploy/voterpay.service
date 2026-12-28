@@ -11,8 +11,9 @@ ExecStart=/opt/voterpay/bin/voterpay --config /etc/voterpay/voterpay.json --text
 ExecStopPost=/opt/voterpay/bin/voterpay-notify
 # 1 is a warning: the run itself went well.
 SuccessExitStatus=1
-# A batch may wait up to confirm_timeout_seconds for finality.
-TimeoutStartSec=60min
+# The indexer answers for one voter at a time, so thousands of voters take hours. The next hourly
+# run waits for this one.
+TimeoutStartSec=20h
 UMask=0077
 NoNewPrivileges=yes
 ProtectSystem=strict

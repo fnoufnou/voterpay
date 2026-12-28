@@ -31,6 +31,7 @@ use crate::chain::{Chain, PayoutKey, Signed, signed_transfer};
 use crate::config::Config;
 use crate::journal::{Entry, Journal, Pending, accepted_shortfalls};
 use crate::plan::{self, Owed, State};
+use crate::reading::Reading;
 use crate::{Error, Result, err};
 
 /// How many intervals of `/validator/sharing` are read: more than can be settling at once.
@@ -241,29 +242,52 @@ impl Context<'_> {
         Ok(self.indexer.sharing(&self.config.validator, None, at, INTERVALS)?.0)
     }
 
-    /// Step 3: what `our_address` owes at `at`.
-    pub fn owed(&self, our_address: &str, at: &Block, report: &mut Report) -> Result<Owed> {
+    /// Step 3: what `our_address` owes at `at`. With the `journal` of a run, the figures are kept
+    /// while they are read, so that an interrupted run goes on where it was.
+    pub fn owed(&self, our_address: &str, at: &Block, journal: Option<&Journal>, report: &mut Report) -> Result<Owed> {
         let all = self.intervals(at)?;
         let (ours, foreign) = plan::open_intervals(our_address, &all);
         if ours.is_empty() {
             return plan::owed(our_address, &[], &foreign, &[], self.config.min_payout);
         }
         let earliest = ours.iter().map(|i| i.start_ms).min().unwrap_or(0);
-        let candidates = self.indexer.voters_ever(&self.config.validator, at.index)?;
+        let last = ours.iter().map(|i| i.end_ms).max().unwrap_or(0);
+        let mut candidates = self.indexer.voters_ever(&self.config.validator, at.index)?;
+        report.fact("voters_ever", json!(candidates.len()));
+        // Who voted for the first time after the last interval has no weight in any of them.
+        candidates.retain(|_, first_ms| *first_ms < last);
+        // Saves a question for each of them. A relay that cannot tell costs time, nothing else.
+        let now = self.relay.voters_now(&self.config.validator).unwrap_or_default();
+        let mut reading = Reading::open(&self.config.state_dir, &self.config.validator, &ours, journal.is_some())?;
+        let kept = reading.len();
         let mut lines = Vec::new();
         let mut asked = 0usize;
-        for voter in &candidates {
-            let latest = self.indexer.latest_vote(voter, &self.config.validator, at.index)?;
-            if !plan::may_carry_weight(latest, earliest) {
+        for (n, voter) in candidates.keys().enumerate() {
+            if n > 0 && n.is_multiple_of(100) {
+                eprintln!("Reading what each voter is owed: {n} of {}", candidates.len());
+            }
+            if let Some(known) = reading.get(voter) {
+                lines.extend_from_slice(known);
                 continue;
             }
-            asked += 1;
-            let (_, mine) = self.indexer.sharing(&self.config.validator, Some(voter), at, INTERVALS)?;
-            lines.extend(mine.into_iter().filter(|l| ours.iter().any(|i| i.start_ms == l.start_ms)));
+            let mut mine = Vec::new();
+            if now.contains(voter)
+                || plan::may_carry_weight(self.indexer.latest_vote(voter, &self.config.validator, at.index)?, earliest)
+            {
+                asked += 1;
+                mine = self.indexer.sharing(&self.config.validator, Some(voter), at, INTERVALS)?.1;
+                mine.retain(|l| ours.iter().any(|i| i.start_ms == l.start_ms));
+            }
+            reading.keep(voter, &mine)?;
+            lines.append(&mut mine);
         }
-        report.fact("voters_ever", json!(candidates.len()));
         report.fact("voters_read", json!(asked));
-        plan::owed(our_address, &ours, &foreign, &lines, self.config.min_payout)
+        report.fact("voters_kept", json!(kept));
+        let owed = plan::owed(our_address, &ours, &foreign, &lines, self.config.min_payout);
+        if owed.as_ref().map_or(true, |owed| !owed.missing.is_empty()) {
+            reading.forget();
+        }
+        owed
     }
 
     /// The checks of the indexer's figures against the relay's blocks, before anything is signed.
@@ -583,7 +607,17 @@ impl Context<'_> {
         }
         // The batch just finished may be in blocks above `at`: read again.
         let at = self.health(report)?;
-        let owed = self.owed(&our, &at, report)?;
+        let owed = self.owed(&our, &at, Some(journal), report)?;
+        // Reading thousands of voters takes a while: whoever was paid in the meantime, for example
+        // by hand from the same wallet, must not be paid again.
+        let at = self.health(report)?;
+        if plan::open_intervals(&our, &self.intervals(&at)?).0 != owed.intervals {
+            report.add(
+                Level::Warn,
+                "the figures changed while they were read; nothing is paid now, the next run reads them again",
+            );
+            return self.check(&our, &at, None, report);
+        }
         journal.accept_shortfalls(&owed.left_by_interval)?;
         if owed.payments.is_empty() {
             report.add(Level::Ok, "nothing is owed");

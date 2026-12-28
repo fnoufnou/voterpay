@@ -168,7 +168,7 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
                 }
             };
             let at = ctx.health(report)?;
-            let owed = ctx.owed(&our, &at, report)?;
+            let owed = ctx.owed(&our, &at, None, report)?;
             report.fact("payout_address", json!(our));
             report.fact("owed_total", json!(root(owed.total())));
             report.fact(

@@ -5,6 +5,7 @@
 //!
 //! The transport is the [`Transport`] trait, so that the tests put an in-memory node behind it.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::process::{Command, Stdio};
@@ -24,6 +25,8 @@ pub const SUBMIT_LIMIT: usize = 40;
 const PAGE: u64 = 100;
 /// How often a retriable answer (503 `unavailable` of a heavy read, 429) is asked again.
 const RETRIES: u32 = 6;
+/// How often a call is made again after a connection that failed.
+const RECONNECTS: u32 = 3;
 
 /// A `POST` to a route under `/api`; returns the status and the body.
 pub trait Transport {
@@ -330,7 +333,16 @@ impl<'a> Api<'a> {
         let body = request.to_string();
         let mut wait = Duration::from_secs(1);
         for attempt in 0..=RETRIES {
-            let (status, reply) = self.transport.post(route, &body)?;
+            let (status, reply) = match self.transport.post(route, &body) {
+                Ok(answer) => answer,
+                // Every call may be repeated: a transaction that arrived already is not taken twice.
+                Err(error) if attempt >= RECONNECTS => return Err(error),
+                Err(_) => {
+                    (self.sleep)(wait);
+                    wait = wait.saturating_mul(2);
+                    continue;
+                }
+            };
             let answer: Value = serde_json::from_str(&reply)
                 .map_err(|e| Error(format!("{route} answered {status} with no JSON ({e}): {reply:.200}")))?;
             if status == 200 {
@@ -558,10 +570,11 @@ impl<'a> Api<'a> {
         }
     }
 
-    /// Every account that has ever cast a vote naming `validator`, up to `max_block`
-    /// (`/search/votes` with `validator_identifier`, a key field, so not a heavy read).
-    pub fn voters_ever(&self, validator: &str, max_block: u64) -> Result<Vec<String>> {
-        let mut voters = std::collections::BTreeSet::new();
+    /// Every account that has ever cast a vote naming `validator`, up to `max_block`, with the time
+    /// of the first of those votes in milliseconds since 1970 (`/search/votes` with
+    /// `validator_identifier`, a key field, so not a heavy read).
+    pub fn voters_ever(&self, validator: &str, max_block: u64) -> Result<BTreeMap<String, u64>> {
+        let mut voters = BTreeMap::new();
         let mut offset = 0;
         loop {
             let answer = self.call(
@@ -571,11 +584,33 @@ impl<'a> Api<'a> {
             )?;
             let votes = answer.get("votes").and_then(Value::as_array).cloned().unwrap_or_default();
             for vote in &votes {
-                voters.insert(text(vote.get("voter"), "voter")?.to_owned());
+                let cast = number(vote.get("timestamp"), "vote time")?;
+                let first = voters.entry(text(vote.get("voter"), "voter")?.to_owned()).or_insert(cast);
+                *first = cast.min(*first);
             }
             match answer.get("next_offset").and_then(Value::as_u64) {
                 Some(next) if !votes.is_empty() => offset = next,
-                _ => return Ok(voters.into_iter().collect()),
+                _ => return Ok(voters),
+            }
+        }
+    }
+
+    /// The accounts whose vote names `validator` now (`/validator/voters` of the relay).
+    pub fn voters_now(&self, validator: &str) -> Result<BTreeSet<String>> {
+        let mut out = BTreeSet::new();
+        let mut offset = 0;
+        loop {
+            let answer = self.call(
+                "/validator/voters",
+                json!({ "validator_identifier": { "name": validator }, "offset": offset, "limit": PAGE }),
+            )?;
+            let voters = answer.get("voters").and_then(Value::as_array).cloned().unwrap_or_default();
+            for voter in &voters {
+                out.insert(text(voter.get("address"), "voter")?.to_owned());
+            }
+            match answer.get("next_offset").and_then(Value::as_u64) {
+                Some(next) if !voters.is_empty() => offset = next,
+                _ => return Ok(out),
             }
         }
     }

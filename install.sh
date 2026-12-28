@@ -15,7 +15,7 @@ set -euo pipefail
 # Only root can write to what is installed, also on a machine with a loose default.
 umask 022
 
-VERSION=0.1.0-beta.8
+VERSION=0.1.0-beta.9
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay

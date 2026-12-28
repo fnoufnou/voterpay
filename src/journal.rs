@@ -6,6 +6,7 @@
 //!   every transaction of it is final on the chain. A run that finds it submits the very same
 //!   bytes again instead of planning anew, so a crash at any point can neither lose a payment nor
 //!   pay twice: the same nonce and the same id can be included once only;
+//! - `reading.jsonl`: what each voter is owed, while a run reads it (`reading.rs`);
 //! - `payouts.jsonl`: one line per finished batch, for the record;
 //! - `accepted-shortfalls.json`: final shortfalls the operator knows of, which raise no alarm;
 //! - `last-run.json`: the outcome of the last run, which the check reads.

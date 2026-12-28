@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0-beta.9 (2026-12-28)
+
+Made for validators with thousands of voters.
+
+- A payout run gets the time it needs. Before, it was stopped after an hour, and a validator with more than about 1,500 voters could end up paying nobody.
+- Voterpay remembers what it has read. After an interruption it continues where it was, and doesn't start over.
+- It asks the indexer fewer questions: one instead of two for most voters, and none for voters who joined after the interval.
+- A connection that drops for a moment no longer ends the run.
+
 ## 0.1.0-beta.8 (2026-12-27)
 
 - The installer also finds the relay of a validator that has been updated since it joined the testnet.

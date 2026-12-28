@@ -20,6 +20,7 @@ pub mod config;
 pub mod journal;
 pub mod mnemonic;
 pub mod plan;
+pub mod reading;
 pub mod run;
 
 use std::fmt;
