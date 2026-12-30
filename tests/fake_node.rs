@@ -75,6 +75,8 @@ struct Node {
     /// Someone pays by hand from the same wallet, once this many voters were asked for.
     paid_by_hand_after: usize,
     submissions: usize,
+    /// Every look at the status makes a block.
+    mines_itself: bool,
 }
 
 impl Node {
@@ -154,6 +156,13 @@ impl Node {
         let ok = |v: Value| (200, v);
         let address = q.pointer("/account_identifier/address").and_then(Value::as_str).unwrap_or("").to_owned();
         match route {
+            "/network/status" if self.mines_itself => {
+                self.mine();
+                self.mines_itself = false;
+                let answer = self.answer(route, q);
+                self.mines_itself = true;
+                answer
+            }
             "/network/status" => ok(json!({
                 "current_block_identifier": Node::block_id(self.tip), "current_block_timestamp": self.time(self.tip),
                 "sync_status": { "synced": true },
@@ -350,6 +359,8 @@ struct World {
     config: Config,
     key: PayoutKey,
     our: String,
+    /// The validator account, when it refills the payout account.
+    refill: Option<PayoutKey>,
     dir: PathBuf,
 }
 
@@ -423,8 +434,9 @@ impl World {
             stops_after: usize::MAX,
             paid_by_hand_after: usize::MAX,
             submissions: 0,
+            mines_itself: false,
         };
-        World { wire: Wire(RefCell::new(node)), chain, config, key, our, dir }
+        World { wire: Wire(RefCell::new(node)), chain, config, key, our, refill: None, dir }
     }
     fn api(&self) -> Api<'_> {
         let mut api = Api::new(&self.wire, &self.chain.name);
@@ -432,7 +444,13 @@ impl World {
         api
     }
     fn act(&self, f: impl FnOnce(&Context<'_>, &Journal, &mut Report) -> Result<()>) -> Report {
-        let ctx = Context { config: &self.config, chain: &self.chain, relay: self.api(), indexer: self.api() };
+        let ctx = Context {
+            config: &self.config,
+            chain: &self.chain,
+            relay: self.api(),
+            indexer: self.api(),
+            refill: self.refill.as_ref(),
+        };
         let mut report = Report::default();
         let journal = Journal::open(&self.config.state_dir).unwrap();
         if let Err(error) = f(&ctx, &journal, &mut report) {
@@ -542,7 +560,7 @@ fn a_half_paid_batch_is_signed_again_and_completed() {
     let mut dearer = w.config.clone();
     dearer.fee_percent = 150;
     let old_id = std::fs::read_to_string(w.dir.join("pending.json")).unwrap();
-    let ctx = Context { config: &dearer, chain: &w.chain, relay: w.api(), indexer: w.api() };
+    let ctx = Context { config: &dearer, chain: &w.chain, relay: w.api(), indexer: w.api(), refill: None };
     let mut report = Report::default();
     ctx.resign(&Journal::open(&w.dir).unwrap(), &w.key, &mut report).unwrap();
     has(&report, Level::Ok, "signed again with nonce(s) [2]");
@@ -664,7 +682,7 @@ fn the_first_signing_counts_when_it_is_included_after_all() {
     let first = std::mem::take(&mut w.wire.0.borrow_mut().pool);
     let mut dearer = w.config.clone();
     dearer.fee_percent = 150;
-    let ctx = Context { config: &dearer, chain: &w.chain, relay: w.api(), indexer: w.api() };
+    let ctx = Context { config: &dearer, chain: &w.chain, relay: w.api(), indexer: w.api(), refill: None };
     ctx.resign(&Journal::open(&w.dir).unwrap(), &w.key, &mut Report::default()).unwrap();
     assert_ne!(w.wire.0.borrow().pool[0].id, first[0].id);
     w.wire.0.borrow_mut().pool = first;
@@ -930,5 +948,113 @@ fn a_new_machine_without_history_pays_only_what_is_still_owed() {
     w.run();
     w.mine();
     assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+/// A validator whose wallet refills an almost empty payout wallet.
+fn with_refill(name: &str, held: u128) -> (World, String) {
+    let mut w = World::new(name, 300, 1, 2 * HOUR);
+    let source = account(&w.chain, 0);
+    w.refill = Some(PayoutKey::from_secret(mnemonic::account(W0, 0).0));
+    w.config.reserve = ROOT;
+    let mut node = w.wire.0.borrow_mut();
+    node.balances.insert(w.our.clone(), 0);
+    node.balances.insert(source.clone(), held);
+    drop(node);
+    (w, source)
+}
+
+#[test]
+fn the_validator_wallet_refills_the_payout_wallet_with_what_is_short() {
+    let (w, source) = with_refill("refill", 100 * ROOT);
+    let held = |a: &String| w.wire.0.borrow().balances.get(a).copied().unwrap_or(0);
+    let first = w.run();
+    has(&first, Level::Ok, "refilled the payout wallet");
+    has(&first, Level::Ok, "the refill is not final yet");
+    assert_eq!(first.level(), Level::Ok);
+    // While it is on its way, no second one is sent.
+    has(&w.run(), Level::Ok, "is on its way");
+    assert_eq!(w.wire.0.borrow().pool.len(), 1);
+    w.mine();
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+    assert_eq!(held(&w.our), ROOT, "exactly what was short, and the reserve stays");
+    let node = w.wire.0.borrow();
+    let from_validator: Vec<&Tx> = node.ledger.iter().filter(|t| t.sender == source).collect();
+    assert_eq!(from_validator.len(), 1);
+    assert!(from_validator[0].outputs.iter().all(|(to, _)| *to == w.our), "no voter is paid by the validator wallet");
+}
+
+#[test]
+fn a_refill_that_was_dropped_is_sent_again_with_the_same_nonce() {
+    let (w, source) = with_refill("refill-dropped", 100 * ROOT);
+    w.run();
+    w.wire.0.borrow_mut().pool.clear();
+    has(&w.run(), Level::Ok, "refilled the payout wallet");
+    assert_eq!(w.wire.0.borrow().pool.iter().map(|t| t.nonce).collect::<Vec<_>>(), [1]);
+    w.mine();
+    w.run();
+    w.mine();
+    w.run();
+    w.assert_paid_once();
+    assert_eq!(w.wire.0.borrow().ledger.iter().filter(|t| t.sender == source).count(), 1);
+}
+
+#[test]
+fn a_validator_wallet_that_holds_too_little_refills_nothing() {
+    let (w, source) = with_refill("refill-short", ROOT / 10);
+    has(&w.run(), Level::Critical, "Nobody is paid yet");
+    assert_eq!(w.wire.0.borrow().submissions, 0);
+    w.wire.0.borrow_mut().balances.insert(source, 100 * ROOT);
+    for _ in 0..3 {
+        w.run();
+        w.mine();
+    }
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn an_indexer_that_claims_too_much_gets_no_refill_either() {
+    let (w, _) = with_refill("refill-verify", 100 * ROOT);
+    w.wire.0.borrow_mut().intervals[0].blocks.truncate(100);
+    has(&w.run(), Level::Critical, "nothing is paid");
+    assert_eq!(w.wire.0.borrow().submissions, 0);
+}
+
+#[test]
+fn with_a_refill_the_vault_gets_what_is_left_in_the_validator_wallet() {
+    let (mut w, vault) = with_vault("refill-vault");
+    let source = account(&w.chain, 0);
+    w.config.shared_wallet = false;
+    w.refill = Some(PayoutKey::from_secret(mnemonic::account(W0, 0).0));
+    {
+        let mut node = w.wire.0.borrow_mut();
+        node.balances.insert(w.our.clone(), 0);
+        node.balances.insert(source.clone(), 100 * ROOT);
+    }
+    for _ in 0..4 {
+        w.run();
+        w.mine();
+    }
+    w.assert_paid_once();
+    let node = w.wire.0.borrow();
+    // Half of the ten blocks of 2 ROOT is the voters', and 1 ROOT always stays.
+    assert_eq!(node.balances[&source], 11 * ROOT);
+    assert!(node.balances[&vault] > 80 * ROOT);
+    assert!(node.ledger.iter().all(|t| t.sender != w.our || t.outputs.iter().all(|(to, _)| *to != vault)));
+}
+
+#[test]
+fn one_run_refills_and_pays_when_the_network_is_quick() {
+    let (mut w, _) = with_refill("refill-one-run", 100 * ROOT);
+    w.config.confirm_timeout_seconds = 30;
+    w.wire.0.borrow_mut().mines_itself = true;
+    let report = w.run();
+    has(&report, Level::Ok, "refilled the payout wallet");
+    has(&report, Level::Ok, "paid and final");
+    assert_eq!(report.level(), Level::Ok);
     w.assert_paid_once();
 }

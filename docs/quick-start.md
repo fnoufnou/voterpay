@@ -49,7 +49,7 @@ It asks you for:
 - the address of your relay (press Enter for the one it found), which it tests right away
 - the address of the indexer (press Enter for the one it found)
 - the name of your validator
-- which wallet to pay from (press Enter for your validator wallet) and its 24 words
+- how you want to pay (press Enter for a payout wallet that Voterpay refills) and the 24 words of your validator wallet
 - the address of your vault, if you want what's left to go to a wallet of your own every day
 - a Telegram bot, if you want messages on your phone
 - a folder for [your payout page](../portal/README.md), if you want one on your website
@@ -68,13 +68,11 @@ Open your validator wallet in IceRoot Desktop Wallet, choose **More → Validato
 
 Did you already announce your share with the same address? Then skip this step.
 
-**Double-check the address if you use a separate wallet.** It's easy to fill in your validator's own address, and then your payouts don't count. You can correct it with a new announcement, but that takes at least 24 hours to kick in, so you'd miss your first interval.
+**Double-check the address.** Unless you pay straight from your validator wallet, it's the one of your payout wallet. It's easy to fill in your validator's own address, and then your payouts don't count. You can correct it with a new announcement, but that takes at least 24 hours to kick in, so you'd miss your first interval.
 
-## 3. Fill the payout wallet
+## 3. Only if you refill the payout wallet yourself
 
-Paying from your validator wallet? Then you can skip this step.
-
-Otherwise, send enough ROOT for about three payouts, plus a little for the fees. As a guide: paying 340 voters costs around 0.3 ROOT in fees.
+Send enough ROOT for about three payouts, plus a little for the fees. As a guide: paying 340 voters costs around 0.3 ROOT in fees.
 
 ## 4. Check that you're ready
 

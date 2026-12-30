@@ -6,11 +6,12 @@ Don't take our word for it. Nobody independent has reviewed Voterpay yet, and it
 
 ## What it can do with your money
 
-Voterpay has the key of the wallet you pay from, so it can technically spend everything in it. The code makes only two kinds of payments:
+Voterpay has the key of your payout wallet and, unless you refill that one yourself, also of your validator wallet. So it can technically spend everything in them. The code makes only three kinds of payments:
 
 | Payment | To whom | Where in the code |
 |---|---|---|
 | Reward share | Voters that the indexer says are owed something | `pay` in [src/run.rs](../src/run.rs), `owed` in [src/plan.rs](../src/plan.rs) |
+| Refill | Your own payout wallet, from your validator wallet, and only what a payout is short | `refill_payout_account` in [src/run.rs](../src/run.rs) |
 | Vault | The one address you filled in as `vault_address` | `to_vault` in [src/run.rs](../src/run.rs) |
 
 There's no fee for the makers, no built-in address and no other transaction type. Every transaction is made by `signed_transfer` in [src/chain.rs](../src/chain.rs), so its callers show you all payments.
@@ -33,10 +34,10 @@ The payout page runs in your visitors' browsers and reads the public IceRoot API
 ## What happens to your 24 words
 
 1. The installer reads them without showing them and puts them in a file in `/run`, which is in memory.
-2. Voterpay makes the account key from them and stores that encrypted in `/etc/voterpay`.
+2. Voterpay makes the account key from them and stores it encrypted in `/etc/voterpay`.
 3. The installer wipes the file. The words themselves aren't kept.
 
-Only the user `voterpay` and root can read the key file and its passphrase. They're on the same machine, so root can get to the key ([keys and risks](keys-and-risks.md#where-to-install-it) has more on that). See `import_words` in [install.sh](../install.sh) and `import` in [src/chain.rs](../src/chain.rs).
+Only the user `voterpay` and root can read the key files and their passphrase. They're on the same machine, so root can get to the key ([keys and risks](keys-and-risks.md#where-to-install-it) has more on that). See `import_words` in [install.sh](../install.sh) and `import` in [src/chain.rs](../src/chain.rs).
 
 Voterpay never asks for the consensus key of your validator, and doesn't look for it.
 

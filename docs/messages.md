@@ -10,6 +10,7 @@ Did Voterpay send you a message, or does `voterpay status` show something you do
 |---|---|
 | `nothing is owed` | Everyone has been paid |
 | `batch in flight` or `the batch is not final yet` | Transfers are on their way. The next run follows up |
+| `refilled the payout wallet` or `the refill is not final yet` | Money for this payout went from your validator wallet to your payout wallet. Your voters are paid as soon as it has arrived |
 | `to your vault` | The rest of your rewards went to your vault |
 | `nothing goes to the vault while voters are not paid in full` | Your voters come first. The vault gets its part when they are paid |
 | `the vault gets its part in the next run` | Your indexer was a moment behind |
@@ -17,14 +18,15 @@ Did Voterpay send you a message, or does `voterpay status` show something you do
 | `the figures changed while they were read` | Someone was paid from the same wallet during the run. The next run looks again and pays what is still owed |
 | `Reading what each voter is owed` | Voterpay asks the indexer about your voters, one by one. If it's interrupted, the next run continues from there |
 | `refused ...: fee_too_low` | The network fee went up. The next run fixes this. If it keeps coming back, type `voterpay update` |
-| `a transaction of your own is on its way` or `that part is paid again` | You used the wallet yourself during a payout. Voterpay works around it |
+| `a transaction of your own is on its way`, `a transaction of your validator wallet is on its way` or `that part is paid again` | You used the wallet yourself during a payout. Voterpay works around it |
 
 ## Money
 
 | You see | What to do |
 |---|---|
 | `Top it up; the next run pays` | There isn't enough for this payout. Send ROOT to your payout wallet |
-| `less than ... intervals` | Your payout wallet is running low. Send some ROOT |
+| `Nobody is paid yet; the next run tries again` | Your validator wallet can't cover this payout. New rewards may solve it. If time is running out, send ROOT to your validator wallet |
+| `less than ... intervals` | The wallet is running low. Send some ROOT |
 | `refused ...: insufficient_balance` | The wallet ran out while paying. Send ROOT and the next run continues |
 | `above max_batch` | This payout is larger than the limit you set. If the amount is right, raise `max_batch` |
 

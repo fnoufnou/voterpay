@@ -32,6 +32,7 @@ The [quick start](docs/quick-start.md) takes you through it step by step.
 
 - Supports IceRoot's native intervals: daily and weekly
 - Supports an unlimited number of voters, and splits big payouts into several transfers for you
+- Refills the payout wallet from your rewards, so you never have to top it up
 - Pays everyone their exact share, including voters who joined, left or changed their balance halfway through
 - Recovers by itself, with automated retries and continuation after an interruption mid-payment
 - Sends what's left to your own vault wallet every day, if you want that
@@ -43,11 +44,11 @@ The [quick start](docs/quick-start.md) takes you through it step by step.
 
 ## Where the money comes from
 
-By default, Voterpay pays straight from your validator wallet. Your rewards come in there and your voters are paid from there, so you never have to top anything up.
+By default, Voterpay pays your voters from a separate payout wallet, and refills it by itself. Your rewards come in on your validator wallet. When a payout is due, Voterpay moves exactly what is needed to the payout wallet and pays your voters from there. So you never have to top anything up or put money in beforehand.
 
-Add a **vault** and what's left goes to another wallet of yours every day, after your voters are paid. Only the part that already belongs to your voters stays behind. [Read how the vault works](docs/scenarios.md#send-the-rest-to-a-vault).
+Add a **vault** and what's left in your validator wallet goes to another wallet of yours every day, after your voters are paid. Only the part that already belongs to your voters stays behind. [Read how the vault works](docs/scenarios.md#send-the-rest-to-a-vault).
 
-You can also pay from [a separate payout wallet](docs/scenarios.md#a-separate-payout-wallet) that you fill yourself. [Keys and risks](docs/keys-and-risks.md) helps you choose, and shows where Voterpay follows IceRoot's documentation and where it differs.
+You can also pay [straight from your validator wallet](docs/scenarios.md#straight-from-your-validator-wallet), or [refill the payout wallet yourself](docs/scenarios.md#a-payout-wallet-that-you-refill-yourself). [Keys and risks](docs/keys-and-risks.md) helps you choose, and shows where Voterpay follows IceRoot's documentation and where it differs.
 
 ## A payout page for your website
 
@@ -88,7 +89,7 @@ That's it. Your wallet and settings stay exactly as they are. Voterpay never upd
 ## Good to know
 
 - [Quick start](docs/quick-start.md) takes you from nothing to your first payout.
-- [Scenarios](docs/scenarios.md) covers daily and weekly payouts, the vault, a separate wallet and moving to another machine.
+- [Scenarios](docs/scenarios.md) covers daily and weekly payouts, the vault, the choice of wallet and moving to another machine.
 - [Configuration](docs/configuration.md) lists every setting, for when you want to fine-tune.
 - [Keys and risks](docs/keys-and-risks.md) is the one to read before you trust Voterpay with real money.
 - [Is it safe?](docs/is-it-safe.md) shows what Voterpay can touch and where to check that in the code. Give it to your AI assistant if you want a second opinion.

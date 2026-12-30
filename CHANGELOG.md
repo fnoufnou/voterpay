@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0-beta.10 (2026-12-30)
+
+No more topping up.
+
+- Voterpay can refill your payout wallet from your validator wallet, with exactly what a payout needs. This is the new default.
+- The voters you pay this way don't count as funded by your validator, because the money comes from the payout wallet.
+- The vault works with this too, and takes what is left in your validator wallet.
+- Do you refill your payout wallet yourself today? Nothing changes. Type `voterpay setup` if you want Voterpay to do it.
+- IceRoot v0.2.3 made the indexer a lot faster. A payout for 1,700 voters now takes about a quarter of an hour through the public one.
+
 ## 0.1.0-beta.9 (2026-12-28)
 
 Made for validators with thousands of voters.

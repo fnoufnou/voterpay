@@ -15,7 +15,7 @@ set -euo pipefail
 # Only root can write to what is installed, also on a machine with a loose default.
 umask 022
 
-VERSION=0.1.0-beta.9
+VERSION=0.1.0-beta.10
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay
@@ -295,54 +295,89 @@ import_words() { # question, extra arguments of `import`; sets IMPORTED
   done
 }
 
+# The validator wallet may be used here: its address is known and one signature is enough.
+validator_wallet_usable() {
+  if [ -z "$VALIDATOR_ADDRESS" ]; then
+    note "Voterpay cannot see your validator's address yet, so this is not possible now."
+  elif ! single_key "$VALIDATOR_ADDRESS"; then
+    note "Your validator wallet needs more than one signature. Voterpay cannot use it."
+  else
+    return 0
+  fi
+  return 1
+}
+# The key of the validator wallet, which refills the payout wallet. The setting stays only when
+# the key is there.
+refill_wallet() {
+  save_setting refill_key_file "$ETC/refill.key"
+  if [ ! -e "$ETC/refill.key" ] &&
+    ! import_words "The 24 words of your validator wallet" --refill --expect "$VALIDATOR_ADDRESS"; then
+    save_setting refill_key_file ""
+    return 1
+  fi
+  note "Voterpay refills your payout wallet from your validator wallet: $VALIDATOR_ADDRESS"
+}
+
 wallet() {
-  local answer address check number
+  local answer address check number refill=
   if [ -e "$ETC/payout.key" ]; then
     note "The wallet you pay from is set up already and stays as it is."
+    if [ "$(setting shared_wallet)" != true ] && [ -z "$(setting refill_key_file)" ]; then
+      note "You refill it yourself now. Voterpay can do that from your validator wallet."
+      if yes_no "Let Voterpay refill it" n && validator_wallet_usable; then
+        refill_wallet || note "Nothing changed: you refill the payout wallet yourself."
+      fi
+    fi
     return
   fi
   cat <<'T'
 
-  Which wallet do you want to pay your voters from?
+  How do you want to pay your voters?
 
-    1  My validator wallet (most validators want this)
-       Your rewards come in there and your voters are paid from there, so you never have to
-       top anything up. With a vault, which is the next question, there is never much
-       money in it.
+    1  From a payout wallet that Voterpay refills (most validators want this)
+       Your rewards come in on your validator wallet. For each payout, Voterpay moves exactly
+       what is needed to the payout wallet and pays your voters from there. You never have
+       to top anything up.
 
-    2  A separate wallet that I fill myself
+    2  Straight from my validator wallet
+       One wallet less. IceRoot then counts the voters you pay as funded by your validator,
+       and shows that to everyone.
+
+    3  From a payout wallet that I refill myself
        The key of your validator wallet stays off this machine. You send ROOT to the payout
        wallet now and then, and Voterpay warns you when it runs low.
 T
   while true; do
-    ask answer "Your choice (1 or 2)" 1
+    ask answer "Your choice (1, 2 or 3)" 1
     case "$answer" in
-      1)
-        if [ -z "$VALIDATOR_ADDRESS" ]; then
-          note "Voterpay cannot see your validator's address yet, so this is not possible now."
-        elif ! single_key "$VALIDATOR_ADDRESS"; then
-          note "Your validator wallet needs more than one signature. Voterpay cannot pay from it."
-        else
-          break
-        fi
-        ;;
-      2)
-        yes_no "Shall Voterpay make a new wallet for this" y || answer=3
-        break
-        ;;
+      1) validator_wallet_usable && refill=yes && break ;;
+      2) validator_wallet_usable && break ;;
+      3) break ;;
     esac
   done
   new_passphrase "$ETC/payout.pass"
-  if [ "$answer" = 1 ]; then
+  if [ -z "$refill" ]; then
+    # What an earlier, unfinished setup left behind.
+    save_setting refill_key_file ""
+    rm -f "$ETC/refill.key"
+  fi
+  if [ "$answer" = 2 ]; then
     import_words "The 24 words of your validator wallet" --expect "$VALIDATOR_ADDRESS" ||
       die "No wallet yet. Continue with: voterpay setup"
     save_setting shared_wallet true
     note "Voterpay pays from your validator wallet: $IMPORTED"
     return
   fi
-  if [ "$answer" = 3 ]; then
+  if [ -n "$refill" ]; then
+    refill_wallet || die "No wallet yet. Continue with: voterpay setup"
+  fi
+  if ! yes_no "Shall Voterpay make a new payout wallet (n: use one that you have)" y; then
     import_words "The 24 words of the payout wallet" || die "No payout wallet yet. Continue with: voterpay setup"
     note "Payout address: $IMPORTED"
+    if [ "$IMPORTED" = "$VALIDATOR_ADDRESS" ]; then
+      rm "$ETC/payout.key"
+      die "That is your validator wallet, so nothing was kept. Start again with: voterpay setup"
+    fi
     if ! yes_no "Is this the right address" y; then
       rm "$ETC/payout.key"
       die "Nothing was kept. Use the first account of the wallet, and start again with: voterpay setup"
@@ -372,7 +407,7 @@ T
 vault() {
   local answer known
   # Voterpay can only move money out of the validator wallet when it has the key of that wallet.
-  [ "$(setting shared_wallet)" = true ] || return 0
+  [ "$(setting shared_wallet)" = true ] || [ -n "$(setting refill_key_file)" ] || return 0
   known=$(setting vault_address)
   if [ -n "$known" ]; then
     note "What is left goes to your vault: $known"
@@ -523,6 +558,17 @@ T
      $address
 
   Did you announce that already? Then there is nothing to do.
+
+T
+  elif [ -n "$(setting refill_key_file)" ]; then
+    cat <<T
+  One thing is left for you. Announce your share in IceRoot Desktop Wallet: open your
+  validator wallet, choose More, Validator profile, and declare your reward share. Use this
+  payout address, NOT the address of your validator:
+
+     $address
+
+  Did you announce this address already? Then there is nothing to do.
 
 T
   else

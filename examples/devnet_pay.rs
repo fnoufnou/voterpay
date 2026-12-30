@@ -50,6 +50,7 @@ fn main() {
         chain: &chain,
         relay: Api::new(&relay_http, &chain.name),
         indexer: Api::new(indexer_http.as_ref(), &chain.name),
+        refill: None,
     };
     let ctx = context(&normal);
     let seed = Zeroizing::new(hex::decode_array::<32>(&args[5]).expect("seed"));

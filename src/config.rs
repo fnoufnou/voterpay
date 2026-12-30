@@ -77,8 +77,11 @@ pub struct Config {
     /// transaction of the owner is then normal: a run waits for it, and closes a batch that lost
     /// its nonce to it without help.
     pub shared_wallet: bool,
+    /// Optional: the encrypted key file of the validator account, under the passphrase of
+    /// `passphrase_file`. What the payout account is short for a payout is then sent from there.
+    pub refill_key_file: Option<PathBuf>,
     /// Optional: the address that gets what is left in the validator account once a day, after the
-    /// voters are paid. It needs `shared_wallet`.
+    /// voters are paid. It needs `shared_wallet` or `refill_key_file`.
     pub vault_address: Option<String>,
     /// ROOT that stays in the validator account, on top of the voters' part of the running interval.
     pub vault_keep: u128,
@@ -117,6 +120,7 @@ impl Config {
             "max_indexer_lag_blocks",
             "max_batch",
             "shared_wallet",
+            "refill_key_file",
             "vault_address",
             "vault_keep",
             "other_payout_addresses",
@@ -155,6 +159,12 @@ impl Config {
             None => false,
             Some(flag) => flag.as_bool().ok_or_else(|| Error("shared_wallet must be true or false".to_owned()))?,
         };
+        let refill_key_file: Option<PathBuf> = match value.get("refill_key_file") {
+            None => None,
+            Some(Value::String(path)) => Some(path.into()),
+            Some(_) => return Err(Error("refill_key_file must be a path".to_owned())),
+        };
+        let filled_by_rewards = shared_wallet || refill_key_file.is_some();
         let config = Config {
             validator: text("validator")?,
             relay: addr("relay")?,
@@ -170,12 +180,13 @@ impl Config {
             reserve: units("reserve", 0)?,
             confirmations: num("confirmations", 120)?,
             confirm_timeout_seconds: num("confirm_timeout_seconds", 900)?,
-            runway_intervals: u32::try_from(num("runway_intervals", if shared_wallet { 1 } else { 3 })?)
+            runway_intervals: u32::try_from(num("runway_intervals", if filled_by_rewards { 1 } else { 3 })?)
                 .map_err(fail("runway_intervals"))?,
             deadline_warning_hours: num("deadline_warning_hours", 12)?,
             max_indexer_lag_blocks: num("max_indexer_lag_blocks", 30)?,
             max_batch: if value.get("max_batch").is_some() { Some(units("max_batch", 0)?) } else { None },
             shared_wallet,
+            refill_key_file,
             vault_address: value.get("vault_address").and_then(Value::as_str).map(str::to_owned),
             vault_keep: units("vault_keep", 1_000_000_000_000_000_000)?,
             other_payout_addresses: match value.get("other_payout_addresses") {
@@ -188,9 +199,20 @@ impl Config {
                 }
             },
         };
-        if config.vault_address.is_some() && !config.shared_wallet {
+        if config.shared_wallet && config.refill_key_file.is_some() {
             return Err(Error(
-                "vault_address works only when you pay from your validator wallet (shared_wallet)".to_owned(),
+                "shared_wallet and refill_key_file exclude each other: the validator wallet pays the voters, or it refills \
+                 the wallet that does"
+                    .to_owned(),
+            ));
+        }
+        if config.refill_key_file.as_ref() == Some(&config.key_file) {
+            return Err(Error("refill_key_file must be another key than key_file".to_owned()));
+        }
+        if config.vault_address.is_some() && !filled_by_rewards {
+            return Err(Error(
+                "vault_address works only when Voterpay has the key of your validator wallet (shared_wallet or refill_key_file)"
+                    .to_owned(),
             ));
         }
         if config.fee_percent < 100 {
@@ -220,6 +242,16 @@ mod tests {
         let shared = Config::parse(&MINIMAL.replacen('{', r#"{ "shared_wallet": true,"#, 1)).unwrap();
         assert_eq!((shared.shared_wallet, shared.runway_intervals), (true, 1));
         assert!(Config::parse(&MINIMAL.replacen('{', r#"{ "vault_address": "tice1x","#, 1)).is_err());
+    }
+
+    #[test]
+    fn a_refill_needs_another_key_and_no_shared_wallet() {
+        let with = |text: &str| Config::parse(&MINIMAL.replacen('{', &format!("{{ {text},"), 1));
+        let refill = with(r#""refill_key_file": "/r", "vault_address": "tice1x""#).unwrap();
+        assert_eq!((refill.refill_key_file, refill.runway_intervals), (Some("/r".into()), 1));
+        assert!(with(r#""refill_key_file": "/k""#).is_err());
+        assert!(with(r#""refill_key_file": true"#).is_err());
+        assert!(with(r#""refill_key_file": "/r", "shared_wallet": true"#).is_err());
     }
 
     #[test]

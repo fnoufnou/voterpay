@@ -82,6 +82,10 @@ enum Command {
         /// it, the first account of the phrase is taken.
         #[arg(long)]
         expect: Option<String>,
+        /// Write the key to refill_key_file instead: the validator wallet that refills the payout
+        /// wallet.
+        #[arg(long, requires = "expect")]
+        refill: bool,
         /// The highest account index of the phrase to try.
         #[arg(long, default_value_t = 20)]
         max_index: u32,
@@ -131,9 +135,14 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
         report.fact("address", json!(key.address.to_text(chain.hrp())));
         return Ok(());
     }
-    if let Command::Import { mnemonic_file, expect, max_index } = &cli.command {
+    if let Command::Import { mnemonic_file, expect, refill, max_index } = &cli.command {
         let expect = expect.as_deref().map(|text| chain.address(text)).transpose()?;
-        let (key_file, passphrase_file) = (&config.key_file, &config.passphrase_file);
+        let key_file = match (&config.refill_key_file, refill) {
+            (_, false) => &config.key_file,
+            (Some(path), true) => path,
+            (None, true) => return err("the configuration has no refill_key_file"),
+        };
+        let passphrase_file = &config.passphrase_file;
         let (index, key) = PayoutKey::import(mnemonic_file, expect.as_ref(), *max_index, key_file, passphrase_file)?;
         report.fact("address", json!(key.address.to_text(chain.hrp())));
         report.fact("account_index", json!(index));
@@ -148,11 +157,19 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
     let timeout = Duration::from_secs(30);
     let relay_http = Http { address: config.relay, timeout };
     let indexer_http = config.indexer.transport(timeout);
+    // The validator wallet's key is opened only for what looks at that wallet.
+    let refill = match &config.refill_key_file {
+        Some(path) if matches!(cli.command, Command::Plan | Command::Check | Command::Run) => {
+            Some(PayoutKey::open(path, &config.passphrase_file)?)
+        }
+        _ => None,
+    };
     let ctx = Context {
         config: &config,
         chain: &chain,
         relay: Api::new(&relay_http, &chain.name),
         indexer: Api::new(indexer_http.as_ref(), &chain.name),
+        refill: refill.as_ref(),
     };
     let open_key = || PayoutKey::open(&config.key_file, &config.passphrase_file);
     match cli.command {

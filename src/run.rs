@@ -14,6 +14,8 @@
 //!    the declared share of what the validator's blocks of that interval paid out.
 //! 5. **Pay.** One `TRANSFER` per 256 voters (or `max_outputs`), with successive nonces, priced
 //!    at the fee floor; recorded, then submitted, then followed until final.
+//!    With a refill key, what the payout account is short comes from the validator account first,
+//!    and the voters are paid once that transfer is final.
 //! 6. **Check.** The report: closed intervals with a new shortfall, a window about to end, the
 //!    balance's runway, terms that name another payout address. The exit code says whether
 //!    anything needs the operator.
@@ -106,6 +108,7 @@ impl Report {
             ("Owed now", text("owed_total")),
             ("Voters to pay", self.facts.get("payments").and_then(Value::as_array).map(|p| p.len().to_string())),
             ("Payout balance", amount("payout_balance")),
+            ("Validator wallet", amount("validator_balance")),
             ("Ready for your vault", amount("vault_next")),
         ];
         for (name, value) in lines {
@@ -189,6 +192,8 @@ pub struct Context<'a> {
     pub relay: Api<'a>,
     /// The indexer's API.
     pub indexer: Api<'a>,
+    /// The validator account's key, when it refills the payout account.
+    pub refill: Option<&'a PayoutKey>,
 }
 
 impl Context<'_> {
@@ -224,10 +229,8 @@ impl Context<'_> {
             return err(format!("the indexer is {lag} blocks behind the relay"));
         }
         let indexed = self.indexer.status()?;
-        let final_height = match indexed.finalized_height {
-            Some(height) => height,
-            None => indexed.tip.index.saturating_sub(self.config.confirmations),
-        };
+        let final_height =
+            indexed.finalized_height.unwrap_or(indexed.tip.index.saturating_sub(self.config.confirmations));
         if final_height < 1 {
             return err("no block is final yet");
         }
@@ -654,8 +657,10 @@ impl Context<'_> {
         const LEAST: u128 = 1_000_000_000_000_000_000;
         let Some(vault) = &self.config.vault_address else { return Ok(()) };
         let to = self.chain.address(vault).map_err(|e| Error(format!("vault_address: {}", e.0)))?;
-        let from = our.to_owned();
-        if *vault == from {
+        // The vault gets what is left in the validator account, whichever account pays the voters.
+        let key = self.refill.unwrap_or(key);
+        let from = key.address.to_text(self.chain.hrp());
+        if *vault == from || vault == our {
             return err("vault_address must be another wallet than the one that Voterpay pays from");
         }
         let declared = self.indexer.terms(&self.config.validator)?;
@@ -819,6 +824,14 @@ impl Context<'_> {
         let needed = owed.total().saturating_add(fees).saturating_add(self.config.reserve);
         report.fact("balance", json!(account.balance.to_string()));
         report.fact("fees", json!(fees.to_string()));
+        if account.balance < needed
+            && let Some(source) = self.refill
+        {
+            if self.refill_payout_account(source, key, needed, report)? {
+                return self.pay(journal, key, owed, at, report);
+            }
+            return Ok(());
+        }
         if account.balance < needed {
             return err(format!(
                 "the payout account holds {}, the batch needs {} ({} to voters, {} in fees, {} reserve). Top it up; \
@@ -859,6 +872,98 @@ impl Context<'_> {
         }
         report.add(Level::Ok, "the batch is not final yet; the next run follows it");
         Ok(())
+    }
+
+    /// Send what the payout account is short of `needed` from the validator account, and wait
+    /// until it is there for good. Returns whether the voters can be paid now; if not, the next
+    /// run goes on.
+    ///
+    /// It is never sent twice for one payout: a transfer in the pool is waited for, and one that
+    /// was dropped is replaced by one with the same nonce, so at most one of them is included.
+    fn refill_payout_account(
+        &self,
+        source: &PayoutKey,
+        payout: &PayoutKey,
+        needed: u128,
+        report: &mut Report,
+    ) -> Result<bool> {
+        let (from, our) = (source.address.to_text(self.chain.hrp()), payout.address.to_text(self.chain.hrp()));
+        if from == our {
+            return err("refill_key_file holds the key of the payout account itself; it must be your validator wallet");
+        }
+        let account = self.relay.account(&from)?;
+        if account.mempool_nonce != account.nonce {
+            report.add(
+                Level::Ok,
+                "a transaction of your validator wallet is on its way; the voters are paid after it, in the next run",
+            );
+            return Ok(false);
+        }
+        // Read after the pool: a refill that was included a moment ago counts.
+        let amount = needed.saturating_sub(self.relay.account(&our)?.balance);
+        if amount > 0 {
+            let signed = signed_transfer(
+                self.chain,
+                self.next_height()?,
+                source,
+                account.nonce + 1,
+                &[(payout.address, amount)],
+                "payout wallet refill",
+                self.config.fee_percent,
+            )?;
+            if account.balance < amount.saturating_add(signed.fee) {
+                return err(format!(
+                    "your validator wallet holds {}, but this payout needs {} from it and {} in fees. Nobody is paid yet; the \
+                     next run tries again, for example when new rewards came in",
+                    root(account.balance),
+                    root(amount),
+                    root(signed.fee)
+                ));
+            }
+            let entry = Entry {
+                id: signed.id.clone(),
+                nonce: signed.nonce,
+                fee: signed.fee,
+                hex: hex::encode(&signed.bytes),
+                outputs: Vec::new(),
+                included_at: None,
+                former: Vec::new(),
+            };
+            if let Some((_, code)) = self.submit(&[&entry])?.first() {
+                return err(format!(
+                    "the relay refused the refill of the payout wallet: {code}. The next run tries again"
+                ));
+            }
+            report.fact(
+                "refill",
+                json!({ "from": from, "amount": amount.to_string(), "fee": signed.fee.to_string(), "id": signed.id }),
+            );
+            report
+                .add(Level::Ok, format!("refilled the payout wallet with {} from your validator wallet", root(amount)));
+        }
+        // Paid from a refill that a reorganisation takes back, the batch could get stuck: wait
+        // until the money is there in a final block.
+        let deadline = Instant::now() + Duration::from_secs(self.config.confirm_timeout_seconds);
+        let mut seen: Option<u64> = None;
+        loop {
+            let tip = self.relay.status()?.tip.index;
+            if self.relay.account(&our)?.balance < needed {
+                seen = None;
+            } else if self.final_height()? >= *seen.get_or_insert(tip) {
+                return Ok(true);
+            }
+            if Instant::now() >= deadline {
+                report.add(Level::Ok, "the refill is not final yet; the next run pays the voters");
+                return Ok(false);
+            }
+            std::thread::sleep(POLL);
+        }
+    }
+
+    /// The last final block of the relay.
+    fn final_height(&self) -> Result<u64> {
+        let status = self.relay.status()?;
+        Ok(status.finalized_height.unwrap_or(status.tip.index.saturating_sub(self.config.confirmations)))
     }
 
     /// Step 6: the findings an operator must know, as of `at`.
@@ -955,8 +1060,13 @@ impl Context<'_> {
         }
         // The runway: the balance against the largest recent interval of these terms.
         let largest = intervals.iter().filter(|i| i.payout_address == our).map(|i| i.owed).max().unwrap_or(0);
-        let balance = self.relay.account(our)?.balance;
+        let mut balance = self.relay.account(our)?.balance;
         report.fact("payout_balance", json!(balance.to_string()));
+        if let Some(source) = self.refill {
+            let left = self.relay.account(&source.address.to_text(self.chain.hrp()))?.balance;
+            report.fact("validator_balance", json!(left.to_string()));
+            balance = balance.saturating_add(left);
+        }
         // With a vault the wallet is emptied every day on purpose, and the rewards fill it again.
         if self.config.vault_address.is_none()
             && largest > 0
@@ -965,7 +1075,12 @@ impl Context<'_> {
             report.add(
                 Level::Warn,
                 format!(
-                    "the payout account holds {}, less than {} intervals of up to {}; top it up",
+                    "the {} {}, less than {} intervals of up to {}; top it up",
+                    if self.refill.is_some() {
+                        "payout wallet and your validator wallet hold"
+                    } else {
+                        "payout account holds"
+                    },
                     root(balance),
                     self.config.runway_intervals,
                     root(largest)

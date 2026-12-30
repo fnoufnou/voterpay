@@ -2,13 +2,25 @@
 
 Every validator does things a little differently. Find the situation that fits yours.
 
+## A payout wallet that Voterpay refills
+
+This is the default, and what we expect most validators to use. It uses two wallets:
+
+1. Your rewards come in on your validator wallet, as always.
+2. When a payout is due, Voterpay sends exactly what the payout wallet is short, fees included.
+3. Your voters are paid from the payout wallet, once that money has arrived for good.
+
+You don't have to put money in beforehand, because you pay from rewards that you already earned. If you're a new validator, that means you can start right away.
+
+Why not pay from your validator wallet? IceRoot shows [how much of a validator's vote weight comes from addresses that its own wallet sent money to](https://github.com/iceroot-network/heartwood-core/blob/prod/docs/spec/indexer.md#7-self-funded-vote-share). It counts direct transfers only, so voters that are paid from a payout wallet don't end up in that figure. The link between your two wallets isn't hidden: the payout address is in your public announcement. IceRoot calls this rule provisional, so it can still change.
+
+It costs one extra transaction for each payout. You can keep using your validator wallet as usual. The payout wallet is for Voterpay only.
+
 ## Straight from your validator wallet
 
-This is what we expect most validators to use. Voterpay runs on your validator's machine, your rewards come in and your voters are paid from the same wallet. You can keep using that wallet as usual. If one of your own transactions gets in the way of a payout, Voterpay sorts it out in the next run.
+One wallet less, and one transaction less for each payout. If one of your own transactions gets in the way of a payout, Voterpay sorts it out in the next run.
 
-IceRoot also shows how much of a validator's vote weight comes from addresses that its wallet sent money to. If you pay straight from your validator wallet, the voters you pay count there. That figure doesn't affect your rank or rewards.
-
-It works exactly the same on a separate server or container.
+Know that IceRoot then counts every voter you pay as funded by your validator, for good. Everyone can see that figure. It doesn't affect your rank or rewards.
 
 ## Send the rest to a vault
 
@@ -23,9 +35,9 @@ If your voters are still waiting for money, nothing goes to the vault.
 
 The whole balance goes, including ROOT you put in yourself. Do you keep savings in your validator wallet? Set `vault_keep` to that amount first.
 
-Your vault can vote for your validator. When you pay straight from your validator wallet, what the vault receives then also counts as its share.
+Your vault can vote for your validator. It gets its money from your validator wallet, so its votes count as self-funded, which is what they are. If you pay straight from your validator wallet, what the vault receives also counts as its share.
 
-This works when you pay straight from your validator wallet. Switch it on with `voterpay setup`, and use `voterpay plan` to see how much is ready to go.
+A vault isn't possible if you refill the payout wallet yourself, because Voterpay then doesn't have the key of your validator wallet. Switch it on with `voterpay setup`, and use `voterpay plan` to see how much is ready to go.
 
 ## Not enough money in the wallet
 
@@ -63,13 +75,13 @@ Your voters don't have to vote for a full interval. Someone who started halfway,
 
 Very occasionally the indexer knows that money is owed, but doesn't show to whom. Voterpay then pays everyone else and tells you how much is left.
 
-## A separate payout wallet
+## A payout wallet that you refill yourself
 
-Choose this if you'd rather not use your validator wallet for payouts, for example because you keep a lot in it. Voterpay makes a new wallet and pays from there.
+Choose this if you want to keep the key of your validator wallet off the machine, for example because you keep a lot in it. That's also what IceRoot advises.
 
-You do have to fill it yourself now and then. Send enough for a few weeks, and Voterpay warns you when it's running low. If there isn't enough for a full payout, nobody is paid until you top up. The next hourly run then pays everyone.
+You do have to refill it yourself now and then. Send enough for a few weeks, and Voterpay warns you when it's running low. If there isn't enough for a full payout, nobody is paid until you top up. The next hourly run then pays everyone.
 
-There are no automatic top-ups. If you want to be hands-off, paying straight from your validator wallet is simpler.
+Changed your mind? Type `voterpay setup` and let Voterpay do the refills. Your payout address stays the same, so there's nothing to announce.
 
 ## Your own indexer
 
@@ -79,7 +91,7 @@ Would you rather depend on nobody? Set up your own with [IceRoot's guide](https:
 
 ## Thousands of voters
 
-The indexer tells what is owed for one voter at a time, and the public one needs a second or two for each. So with 1,500 voters a payout run takes about half an hour to 45 minutes. That's fine, because you have a full interval to pay. If a run is interrupted, the next one continues where it was.
+The indexer tells what is owed for one voter at a time, and the public one needs about half a second for each. So with 1,700 voters a payout run takes about a quarter of an hour. That's fine, because you have a full interval to pay. If a run is interrupted, the next one continues where it was.
 
 Do you have more voters than that? Then please set up your own indexer. It's faster for you, and you leave the public one free for everybody else.
 
