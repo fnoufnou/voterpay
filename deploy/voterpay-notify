@@ -1,13 +1,33 @@
 #!/bin/sh
 # Sends the outcome of a run to Telegram. systemd starts it after every run (ExecStopPost).
 #
+# With `heartbeat_url` in the configuration it also calls that address after every run that does not
+# need you. A monitoring service such as Healthchecks.io warns you when the calls stop.
+#
 # /etc/voterpay/telegram.env holds TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID, and optionally
-# NOTIFY_PAID=no to leave out the messages about successful payouts. Without that file nothing is
-# sent. A problem is sent once, and again when it changes or comes back.
+# NOTIFY_PAID=no to leave out the messages about successful payouts, and NOTIFY_UPDATES=no to leave
+# out the message about a new version. Without that file nothing is sent. A problem is sent once, and
+# again when it changes or comes back. A new version is sent once, and never installed by itself.
 # To use another channel, replace the function `send`.
 set -eu
 env_file=${VOTERPAY_TELEGRAM_ENV:-/etc/voterpay/telegram.env}
 config=${VOTERPAY_CONFIG:-/etc/voterpay/voterpay.json}
+
+heartbeat() {
+  url=$(jq -r '.heartbeat_url // empty' "$config")
+  [ -n "$url" ] || return 0
+  # The address is private, so it does not go through the process list. A monitoring service that
+  # is down must not look like a failed payout.
+  printf 'url = "%s"\n' "$url" | curl -fsS -m 20 --retry 3 -o /dev/null -K - || echo "The monitoring service did not answer." >&2
+}
+if [ "${1:-}" = heartbeat ]; then
+  printf 'url = "%s"\n' "$(jq -r .heartbeat_url "$config")" | curl -fsS -m 20 -o /dev/null -K -
+  exit
+fi
+case "${1:-}${EXIT_STATUS:-0}" in
+  0 | 1) heartbeat ;;
+esac
+
 [ -r "$env_file" ] || exit 0
 . "$env_file"
 state=$(jq -r .state_dir "$config")
@@ -25,6 +45,24 @@ if [ "${1:-}" = test ]; then
   send "Voterpay for $name: notifications work."
   exit 0
 fi
+
+# Looks once a day for a newer version. `sort` puts `1.0~beta.1` before `1.0`. That GitHub does not answer is no reason to bother anyone.
+new_version() {
+  told=$state/last-version
+  [ "${NOTIFY_UPDATES:-yes}" != no ] || return 0
+  [ -z "$(find "$told" -mmin -1380 2>/dev/null)" ] || return 0
+  installed=$(cat "${VOTERPAY_HOME:-/opt/voterpay}/VERSION" 2>/dev/null) || return 0
+  newest=$(curl -fsS -m 20 https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh 2>/dev/null |
+    sed -n 's/^VERSION=\([0-9A-Za-z.-]*\)$/\1/p' | head -n 1)
+  [ -n "$newest" ] || return 0
+  if [ "$newest" != "$installed" ] && [ "$newest" != "$(cat "$told" 2>/dev/null)" ] &&
+    [ "$(printf '%s\n%s\n' "$installed" "$newest" | tr - '~' | sort -V | tail -n 1 | tr '~' -)" = "$newest" ]; then
+    send "Voterpay $newest is out. You have $installed. Install it with: voterpay update
+What is new: https://github.com/fnoufnou/voterpay/blob/main/CHANGELOG.md" || return 0
+  fi
+  printf '%s' "$newest" >"$told"
+}
+new_version
 
 case "${EXIT_STATUS:-0}" in
   0 | 1 | 2) ;;

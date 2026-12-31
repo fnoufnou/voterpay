@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.0-beta.11 (2026-12-31)
+
+Payouts that keep going, and more to see.
+
+- Voters who hold a lot of assets no longer hold up a payout. The network refuses a transfer when its recipients hold too many different assets together. Voterpay now makes such transfers smaller, and pays everyone it can.
+- You get one Telegram message when there is a new version. Voterpay never installs it by itself: you do that with `voterpay update`.
+- `voterpay status` shows your promise, your next payout and your last one, and tells you when there is a newer version.
+- `voterpay payouts` shows your last payouts, and `voterpay voter ADDRESS` shows what one voter was owed and paid. (With thanks to root-tbw by geopsllc for the idea.)
+- Your payout page can show voters what all validators they vote for owed and paid them. (With thanks to iceroot-voter-payout by ntllinh2511 for the idea.)
+- Voterpay can call a monitoring service after every run, so that you hear it when your machine is down. Switch it on with `voterpay setup`.
+- No more payments in the last minutes of a window, when the money could arrive too late to count.
+- No more alarm about money that was paid in the same run or is on its way.
+- The install command names the version it installs. (With thanks to hueritas for the idea.)
+- Built and tested against IceRoot v0.2.3.
+
 ## 0.1.0-beta.10 (2026-12-30)
 
 No more topping up.

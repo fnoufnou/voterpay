@@ -304,6 +304,15 @@ pub fn units(value: Option<&Value>, what: &str) -> Result<u128> {
     }
 }
 
+/// Whether an amount is of ROOT: its asset id is all zeros. Only a node without the asset layer
+/// leaves the id out, and there ROOT is the only asset.
+fn is_root(amount: &Value) -> bool {
+    match amount.pointer("/currency/metadata/asset_id").and_then(Value::as_str) {
+        Some(id) => !id.is_empty() && id.bytes().all(|c| c == b'0'),
+        None => amount.pointer("/currency/symbol").and_then(Value::as_str) == Some("ROOT"),
+    }
+}
+
 fn text<'v>(value: Option<&'v Value>, what: &str) -> Result<&'v str> {
     value.and_then(Value::as_str).ok_or_else(|| Error(format!("the answer has no {what}")))
 }
@@ -403,12 +412,8 @@ impl<'a> Api<'a> {
         let id = json!({ "account_identifier": { "address": address } });
         let details = self.call("/account/details", id.clone())?;
         let balance = self.call("/account/balance", id)?;
-        let root = balance
-            .get("balances")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .find(|amount| amount.pointer("/currency/symbol").and_then(Value::as_str) == Some("ROOT"));
+        let root =
+            balance.get("balances").and_then(Value::as_array).into_iter().flatten().find(|amount| is_root(amount));
         Ok(Account {
             nonce: number(details.get("nonce"), "nonce")?,
             mempool_nonce: number(details.get("mempool_nonce"), "pool nonce")?,
@@ -417,6 +422,16 @@ impl<'a> Api<'a> {
                 None => 0,
             },
         })
+    }
+
+    /// How many balances the account holds: ROOT and each asset (`/account/balance` of the relay).
+    /// The pool counts these for every account a transfer pays.
+    pub fn balance_rows(&self, address: &str) -> Result<usize> {
+        let answer = self.call("/account/balance", json!({ "account_identifier": { "address": address } }))?;
+        match answer.get("balances").and_then(Value::as_array) {
+            Some(balances) => Ok(balances.len()),
+            None => err("the answer has no balances"),
+        }
     }
 
     /// The intervals of `/validator/sharing` as of `at`, newest first, and with `voter` that
@@ -486,6 +501,7 @@ impl<'a> Api<'a> {
                     payout_address: text(item.get("payout_address"), "payout address")?.to_owned(),
                     share_basis_points: u32::try_from(number(item.get("share_basis_points"), "share")?)
                         .map_err(fail("share"))?,
+                    interval_days: small(item.get("interval_days"), "interval days")?,
                     effective_from_ms: number(item.get("effective_from_ms"), "effective_from_ms")?,
                 });
             }
@@ -731,5 +747,19 @@ impl<'a> Api<'a> {
             excess: ids("excess", "/transaction_identifier/hash"),
             invalid,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_asset_that_is_named_root_is_not_root() {
+        let amount =
+            |symbol: &str, id: &str| json!({ "currency": { "symbol": symbol, "metadata": { "asset_id": id } } });
+        assert!(is_root(&amount("ROOT", &"0".repeat(64))));
+        assert!(!is_root(&amount("ROOT", &"0a".repeat(32))));
+        assert!(is_root(&json!({ "currency": { "symbol": "ROOT" } })));
     }
 }

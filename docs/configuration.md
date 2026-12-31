@@ -24,6 +24,8 @@ Amounts are written in the smallest unit and between quotes: 1 ROOT is `"1000000
 | `confirmations` | no | 120 | Blocks until a block is final, if the network does not report finality |
 | `confirm_timeout_seconds` | no | 900 | How long a run waits for a final block |
 | `runway_intervals` | no | 3, or 1 with `shared_wallet` or `refill_key_file` | Warning when the balance covers fewer intervals |
+| `heartbeat_url` | no | | An `https://` address that is called after every run that doesn't need you. A service such as Healthchecks.io warns you when the calls stop |
+| `closing_margin_minutes` | no | 15 | Send nothing for an interval whose window ends within this time, because money that arrives later doesn't count. Twice as long when your validator wallet refills the payout wallet |
 | `deadline_warning_hours` | no | 12 | Alarm when money is owed and the window closes within this time |
 | `max_indexer_lag_blocks` | no | 30 | How far the indexer can be behind the relay |
 | `shared_wallet` | no | `false` | `true` when you pay from a wallet you also use yourself, such as your validator wallet |
@@ -38,7 +40,9 @@ Voterpay talks to your relay and your own indexer over plain HTTP, so keep them 
 
 Your bot's details are in `/etc/voterpay/telegram.env`. You can change them with `voterpay setup` and try them with `voterpay test-telegram`.
 
-Only want to hear about problems? Set `NOTIFY_PAID=no` in that file. To switch the messages off completely, delete it.
+You also get one message when there is a new version. Voterpay never installs it by itself: type `voterpay update` when it suits you. Don't want that message? Set `NOTIFY_UPDATES=no` in that file.
+
+Don't want a message for each payout? Set `NOTIFY_PAID=no`. To switch the messages off completely, delete it.
 
 Prefer another channel? The messages go through the function `send` in [deploy/voterpay-notify](../deploy/voterpay-notify). An update puts the original back, so keep a copy of your version.
 

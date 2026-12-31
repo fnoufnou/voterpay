@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 use crate::api::{Api, Block};
 use crate::chain::{Chain, PayoutKey, Signed, signed_transfer};
 use crate::config::Config;
-use crate::journal::{Entry, Journal, Pending, accepted_shortfalls};
+use crate::journal::{self, Entry, Journal, Pending, accepted_shortfalls};
 use crate::plan::{self, Owed, State};
 use crate::reading::Reading;
 use crate::{Error, Result, err};
@@ -40,6 +40,15 @@ use crate::{Error, Result, err};
 const INTERVALS: u64 = 8;
 /// How often a run looks at a batch in flight.
 const POLL: Duration = Duration::from_secs(10);
+
+/// The pool's refusal of a transfer whose recipients hold too many assets together.
+const TOO_MANY_ROWS: &str = "too_many_balance_rows";
+
+/// For how long a batch in flight is trusted to arrive, before a window about to end is reported.
+const ON_ITS_WAY_MS: u64 = 2 * 3_600_000;
+
+/// Nothing is signed when the window of one of its intervals ends within this time.
+const LAST_CALL_MS: u64 = 5 * 60_000;
 
 /// How serious the outcome of a run is; the exit code is its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -104,6 +113,9 @@ impl Report {
         let text = |key: &str| self.facts.get(key).and_then(Value::as_str).map(str::to_owned);
         let lines = [
             ("Wallet address", text("address")),
+            ("Your promise", text("share")),
+            ("Next payout", text("next_payout")),
+            ("Last payout", text("last_payout")),
             ("Payout address", text("payout_address")),
             ("Owed now", text("owed_total")),
             ("Voters to pay", self.facts.get("payments").and_then(Value::as_array).map(|p| p.len().to_string())),
@@ -116,7 +128,19 @@ impl Report {
                 out.push_str(&format!("{name}: {value}\n"));
             }
         }
-        if self.level() == Level::Ok && self.findings.is_empty() {
+        let list = |key: &str| self.facts.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        if let Some(table) = text("table") {
+            out.push_str(&table);
+        }
+        for line in list("transfers").iter().chain(&list("payouts")).filter_map(Value::as_str) {
+            out.push_str(line);
+            out.push('\n');
+        }
+        if self.level() == Level::Ok
+            && self.findings.is_empty()
+            && text("table").is_none()
+            && !self.facts.contains_key("payouts")
+        {
             out.push_str("Everything is in order.\n");
         }
         out
@@ -165,6 +189,30 @@ enum Standing {
     Unclear,
     /// It can still be included.
     Open,
+}
+
+/// An amount for a table: ROOT with four decimals, rounded down.
+pub fn short(units: u128) -> String {
+    if units > 0 && units < 100_000_000_000_000 {
+        return "< 0.0001 ROOT".to_owned();
+    }
+    let parts = units / 100_000_000_000_000;
+    format!("{}.{:04} ROOT", parts / 10_000, parts % 10_000)
+}
+
+/// One line about a finished batch of the record.
+pub fn payout_line(batch: &Value) -> String {
+    let entries = batch.get("entries").and_then(Value::as_array).cloned().unwrap_or_default();
+    let voters: usize = entries.iter().filter_map(|e| e.get("outputs")?.as_array().map(Vec::len)).sum();
+    let units = |v: Option<&Value>| v.and_then(Value::as_str).and_then(|v| v.parse::<u128>().ok()).unwrap_or(0);
+    let fees: u128 = entries.iter().map(|e| units(e.get("fee"))).sum();
+    format!(
+        "{}: {} to {voters} voters in {} transfer(s), {} in fees",
+        utc(batch.get("created_ms").and_then(Value::as_u64).unwrap_or(0)),
+        short(units(batch.get("total"))),
+        entries.len(),
+        short(fees)
+    )
 }
 
 /// UTC time for people, from milliseconds since 1970.
@@ -245,11 +293,24 @@ impl Context<'_> {
         Ok(self.indexer.sharing(&self.config.validator, None, at, INTERVALS)?.0)
     }
 
+    /// The intervals to pay for from `our`, and those of other addresses. An interval whose window is
+    /// about to end is left out: money that arrives after it counts for another interval, or for none.
+    fn payable(&self, our: &str, at: &Block) -> Result<(Vec<plan::Interval>, Vec<plan::Interval>)> {
+        let (mut ours, foreign) = plan::open_intervals(our, &self.intervals(at)?);
+        ours.retain(|i| i.window_end_ms() > now_ms().saturating_add(self.margin_ms()));
+        Ok((ours, foreign))
+    }
+
+    /// How long before the end of a window the last payment for it starts.
+    fn margin_ms(&self) -> u64 {
+        let steps = if self.refill.is_some() { 2 } else { 1 };
+        self.config.closing_margin_minutes.saturating_mul(steps * 60_000)
+    }
+
     /// Step 3: what `our_address` owes at `at`. With the `journal` of a run, the figures are kept
     /// while they are read, so that an interrupted run goes on where it was.
     pub fn owed(&self, our_address: &str, at: &Block, journal: Option<&Journal>, report: &mut Report) -> Result<Owed> {
-        let all = self.intervals(at)?;
-        let (ours, foreign) = plan::open_intervals(our_address, &all);
+        let (ours, foreign) = self.payable(our_address, at)?;
         if ours.is_empty() {
             return plan::owed(our_address, &[], &foreign, &[], self.config.min_payout);
         }
@@ -286,11 +347,28 @@ impl Context<'_> {
         }
         report.fact("voters_read", json!(asked));
         report.fact("voters_kept", json!(kept));
-        let owed = plan::owed(our_address, &ours, &foreign, &lines, self.config.min_payout);
+        let mut owed = plan::owed(our_address, &ours, &foreign, &lines, self.config.min_payout);
         if owed.as_ref().map_or(true, |owed| !owed.missing.is_empty()) {
             reading.forget();
         }
+        if let Ok(owed) = &mut owed
+            && !owed.payments.is_empty()
+        {
+            let own = self.rows(our_address);
+            owed.rows = owed.payments.iter().map(|(voter, _)| (voter.clone(), self.rows(voter))).collect();
+            let heavy: Vec<String> =
+                owed.rows.iter().filter(|(_, held)| !plan::can_be_paid(**held, own)).map(|(v, _)| v.clone()).collect();
+            for voter in &heavy {
+                owed.set_aside(voter, &lines);
+            }
+        }
         owed
+    }
+
+    /// How many balances an account holds. One that the relay cannot tell must not keep all others
+    /// from being paid, so it counts as an ordinary one; [`Context::lighten`] repairs a wrong guess.
+    fn rows(&self, address: &str) -> usize {
+        self.relay.balance_rows(address).unwrap_or(1)
     }
 
     /// The checks of the indexer's figures against the relay's blocks, before anything is signed.
@@ -464,6 +542,8 @@ impl Context<'_> {
         for (nonce, code) in self.submit(entries)? {
             let advice = if code == "fee_too_low" {
                 "the next run signs it again at the present fee. If the refusal stays, update Voterpay"
+            } else if code == TOO_MANY_ROWS {
+                "voters in it hold too many assets together. The next run makes it smaller and pays the others"
             } else {
                 "the next run submits it again; if the refusal stays, run `resign`"
             };
@@ -545,6 +625,69 @@ impl Context<'_> {
         Ok(true)
     }
 
+    /// Make the open transfers of the batch in flight smaller when their recipients came to hold too
+    /// many assets since the batch was signed. Returns whether anything was signed again.
+    ///
+    /// Each keeps its nonce, so the old transfer and the new one can never both be included. What is
+    /// left out goes into no new transfer here, because the old one, which other nodes may still
+    /// hold, pays it too: it stays owed, and the next batch pays it from the indexer's figures once
+    /// this one is final. A transfer that nothing is left of pays the smallest unit to the payout
+    /// account itself, so that those after it are not held up.
+    pub fn lighten(&self, journal: &Journal, key: &PayoutKey, report: &mut Report) -> Result<bool> {
+        let our = key.address.to_text(self.chain.hrp());
+        let Some(mut pending) = journal.pending()? else { return Ok(false) };
+        let (standings, _) = self.standings(&mut pending, &our)?;
+        let height = self.next_height()?;
+        let own = self.rows(&our).min(plan::MAX_ROWS / 2);
+        let (mut left_out, mut voters, mut changed) = (0u128, 0usize, false);
+        for (entry, standing) in pending.entries.iter_mut().zip(&standings) {
+            if *standing != Standing::Open || self.relay.in_pool(&entry.id)? {
+                continue;
+            }
+            let held: Vec<usize> = entry.outputs.iter().map(|(voter, _)| self.rows(voter)).collect();
+            if held.iter().fold(own, |sum, rows| sum.saturating_add(*rows)) <= plan::MAX_ROWS {
+                continue;
+            }
+            let (mut kept, mut used, mut dropped) = (Vec::new(), 0usize, 0u128);
+            for (output, rows) in entry.outputs.iter().zip(held) {
+                if used.saturating_add(rows) <= plan::PLANNED_ROWS {
+                    used = used.saturating_add(rows);
+                    kept.push(output.clone());
+                } else {
+                    dropped = dropped.saturating_add(output.1);
+                    voters += 1;
+                }
+            }
+            if kept.is_empty() {
+                kept.push((our.clone(), 1));
+            }
+            let signed = self.sign(key, height, entry.nonce, &kept)?;
+            entry.former.push(std::mem::replace(&mut entry.id, signed.id));
+            entry.fee = signed.fee;
+            entry.hex = hex::encode(&signed.bytes);
+            entry.outputs = kept;
+            left_out = left_out.saturating_add(dropped);
+            changed = true;
+        }
+        if !changed {
+            return Ok(false);
+        }
+        pending.leave_out(left_out);
+        journal.save_pending(&pending)?;
+        report.add(
+            Level::Ok,
+            format!(
+                "made the batch smaller, because voters in it hold too many assets together: {} for {voters} voters waits for the \
+                 next batch",
+                root(left_out)
+            ),
+        );
+        let open: Vec<&Entry> =
+            pending.entries.iter().zip(&standings).filter(|(_, s)| **s == Standing::Open).map(|(e, _)| e).collect();
+        self.submit_batch(&open, report)?;
+        Ok(true)
+    }
+
     /// Close a batch of which a part can never be included. Refused while any transaction of it
     /// can still be included, because the next run would then pay the same voters again.
     pub fn abandon(&self, journal: &Journal, our_address: &str, report: &mut Report) -> Result<()> {
@@ -606,6 +749,7 @@ impl Context<'_> {
         let at = self.health(report)?;
         if !self.settle_pending(journal, &our, report)? {
             self.resign_if_too_cheap(journal, key, report)?;
+            self.lighten_if_too_heavy(journal, key, report)?;
             return self.check(&our, &at, None, report);
         }
         // The batch just finished may be in blocks above `at`: read again.
@@ -614,7 +758,7 @@ impl Context<'_> {
         // Reading thousands of voters takes a while: whoever was paid in the meantime, for example
         // by hand from the same wallet, must not be paid again.
         let at = self.health(report)?;
-        if plan::open_intervals(&our, &self.intervals(&at)?).0 != owed.intervals {
+        if self.payable(&our, &at)?.0 != owed.intervals {
             report.add(
                 Level::Warn,
                 "the figures changed while they were read; nothing is paid now, the next run reads them again",
@@ -623,7 +767,9 @@ impl Context<'_> {
         }
         journal.accept_shortfalls(&owed.left_by_interval)?;
         if owed.payments.is_empty() {
-            report.add(Level::Ok, "nothing is owed");
+            if plan::open_intervals(&our, &self.intervals(&at)?).0.is_empty() {
+                report.add(Level::Ok, "nothing is owed");
+            }
         } else {
             // A refusal to pay does not keep the check from running: its findings say how long
             // there is to repair it.
@@ -634,6 +780,8 @@ impl Context<'_> {
                 report.add(Level::Critical, error.0);
             }
         }
+        // A batch that became final during this run is in blocks above `at`.
+        let at = if owed.payments.is_empty() { at } else { self.health(report)? };
         self.check(&our, &at, Some(&owed), report)?;
         if self.config.vault_address.is_some() && owed.payments.is_empty() {
             self.to_vault(Some(journal), key, &our, &at, &owed, report)?;
@@ -772,6 +920,22 @@ impl Context<'_> {
         Ok(())
     }
 
+    /// A transfer whose recipients hold too many assets is refused for good, and it holds up every
+    /// transfer after it. The refusals of those after it end with its repair.
+    fn lighten_if_too_heavy(&self, journal: &Journal, key: &PayoutKey, report: &mut Report) -> Result<()> {
+        if !report.findings.iter().any(|(_, text)| text.contains(TOO_MANY_ROWS)) {
+            return Ok(());
+        }
+        let (refused, other): (Vec<_>, Vec<_>) = std::mem::take(&mut report.findings)
+            .into_iter()
+            .partition(|(level, text)| *level == Level::Critical && text.starts_with("the relay refused the transfer"));
+        report.findings = other;
+        if !self.lighten(journal, key, report)? {
+            report.findings.extend(refused);
+        }
+        Ok(())
+    }
+
     fn next_height(&self) -> Result<u32> {
         u32::try_from(self.relay.status()?.tip.index.saturating_add(1))
             .map_err(|_| Error("the height is too large".to_owned()))
@@ -789,6 +953,12 @@ impl Context<'_> {
     /// the configured wait is over (the next run then finishes it).
     pub fn pay(&self, journal: &Journal, key: &PayoutKey, owed: &Owed, at: &Block, report: &mut Report) -> Result<()> {
         let our = key.address.to_text(self.chain.hrp());
+        // Waiting for a refill can take most of the margin.
+        if owed.intervals.iter().any(|i| i.window_end_ms() < now_ms().saturating_add(LAST_CALL_MS)) {
+            report
+                .add(Level::Warn, "the window is about to end, so nothing is sent: it would arrive too late to count");
+            return Ok(());
+        }
         let account = self.relay.account(&our)?;
         if account.mempool_nonce != account.nonce && self.config.shared_wallet {
             report.add(
@@ -807,7 +977,7 @@ impl Context<'_> {
         let height = self.next_height()?;
         let mut entries = Vec::new();
         let mut fees: u128 = 0;
-        for (n, batch) in plan::batches(&owed.payments, self.config.max_outputs).iter().enumerate() {
+        for (n, batch) in plan::batches(&owed.payments, &owed.rows, self.config.max_outputs).iter().enumerate() {
             let nonce = account.nonce + 1 + n as u64;
             let signed = self.sign(key, height, nonce, batch)?;
             fees = fees.saturating_add(signed.fee);
@@ -989,6 +1159,9 @@ impl Context<'_> {
             );
         }
         self.check_terms(our, report)?;
+        let in_flight = journal::pending(&self.config.state_dir)?
+            .filter(|batch| now_ms().saturating_sub(batch.created_ms) < ON_ITS_WAY_MS)
+            .map_or_else(Vec::new, |batch| batch.intervals);
         let intervals = self.intervals(at)?;
         for interval in intervals.iter().filter(|i| i.state == State::Settling) {
             if interval.payout_address != our && self.config.other_payout_addresses.contains(&interval.payout_address) {
@@ -1012,14 +1185,22 @@ impl Context<'_> {
                         utc(interval.window_end_ms())
                     ),
                 );
-            } else if interval.shortfall() > 0 && short_of_time {
+            } else if interval.shortfall() > 0 && short_of_time && !in_flight.contains(&interval.start_ms) {
                 report.add(
                     Level::Critical,
                     format!(
-                        "{} is still owed for the interval of {} and its window ends in {} min",
+                        "{} is still owed for the interval of {} and its window {}{}",
                         root(interval.shortfall()),
                         utc(interval.start_ms),
-                        left_ms / 60_000
+                        match left_ms {
+                            0 => "has ended".to_owned(),
+                            left => format!("ends in {} min", left.div_ceil(60_000)),
+                        },
+                        if left_ms <= self.margin_ms() {
+                            ". That is too late to pay: the money could arrive after the end and count for nothing"
+                        } else {
+                            ""
+                        }
                     ),
                 );
             }
@@ -1042,6 +1223,16 @@ impl Context<'_> {
                     format!(
                         "the payout address {voter} votes for its own validator. A payment to itself does not count, so everyone \
                          sees a shortfall of {}. Vote from another wallet to end this",
+                        root(*amount)
+                    ),
+                );
+            }
+            for (voter, amount) in &owed.too_heavy {
+                report.add(
+                    Level::Warn,
+                    format!(
+                        "{voter} holds too many assets for the network to take a payment to it, so {} is not paid to this voter. All \
+                         others are paid. It is paid if it holds fewer assets before the window ends",
                         root(*amount)
                     ),
                 );
@@ -1087,6 +1278,58 @@ impl Context<'_> {
                 ),
             );
         }
+        Ok(())
+    }
+
+    /// The promise and the time of the next payout, for `status`.
+    pub fn outlook(&self, report: &mut Report) -> Result<()> {
+        if let Some(next) = plan::next_end(&self.indexer.terms(&self.config.validator)?, now_ms()) {
+            let every = if next.interval_days == 1 { "day".to_owned() } else { format!("{} days", next.interval_days) };
+            let share = f64::from(next.share_basis_points) / 100.0;
+            report.fact("share", json!(format!("{share}% of your rewards, every {every}")));
+            report.fact("next_payout", json!(format!("within a few hours after {}", utc(next.end_ms))));
+        }
+        if let Some(last) = journal::payouts(&self.config.state_dir)?.last() {
+            report.fact("last_payout", json!(payout_line(last)));
+        }
+        Ok(())
+    }
+
+    /// What `voter` was owed and paid in the newest intervals, for `voter ADDRESS`.
+    pub fn voter(&self, voter: &str, report: &mut Report) -> Result<()> {
+        self.chain.address(voter)?;
+        let at = self.health(report)?;
+        let (intervals, lines) = self.indexer.sharing(&self.config.validator, Some(voter), &at, 14)?;
+        let mut table = String::from("Period that ended      Owed              Paid\n");
+        for (interval, line) in intervals.iter().zip(&lines) {
+            let state = match (line.shortfall(), interval.state) {
+                (0, _) => "",
+                (_, State::Settling) => "  can still be paid",
+                (_, State::Closed) => "  short, and final",
+            };
+            let end = utc(interval.end_ms);
+            table.push_str(&format!("{end}  {:<16}  {}{state}\n", short(line.expected), short(line.credited)));
+        }
+        if lines.is_empty() {
+            table = "No period has ended yet for this validator.\n".to_owned();
+        }
+        let mut transfers = Vec::new();
+        for batch in journal::payouts(&self.config.state_dir)? {
+            for entry in batch.get("entries").and_then(Value::as_array).into_iter().flatten() {
+                let to = |o: &&Value| o.get(0).and_then(Value::as_str) == Some(voter);
+                if let Some(output) = entry.get("outputs").and_then(Value::as_array).and_then(|o| o.iter().find(to)) {
+                    let amount = output
+                        .get(1)
+                        .and_then(Value::as_str)
+                        .and_then(|v| v.parse().ok())
+                        .map_or_else(String::new, root);
+                    transfers.push(format!("{amount} in transaction {}", entry["id"].as_str().unwrap_or("?")));
+                }
+            }
+        }
+        report.fact("voter", json!(voter));
+        report.fact("table", json!(table));
+        report.fact("transfers", json!(transfers));
         Ok(())
     }
 

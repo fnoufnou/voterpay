@@ -7,4 +7,6 @@ Voterpay pays an IceRoot validator's voters their announced share. It handles ke
 - Asked to style the payout page? Read [portal/README.md](portal/README.md).
 - Something wrong with a payout? Run `voterpay status` and look the message up in [docs/messages.md](docs/messages.md). Don't edit or delete files in `/var/lib/voterpay`, because they prevent paying someone twice.
 
+Releasing? The version is in `Cargo.toml`, `install.sh` and the install commands in `README.md` and `docs/quick-start.md`; a test compares them.
+
 Changing the code? Run `cargo fmt --check`, `cargo clippy --all-targets --locked`, `cargo test --locked` and `shellcheck install.sh deploy/voterpay-command`. `voterpay plan` sends nothing, `voterpay run` does.

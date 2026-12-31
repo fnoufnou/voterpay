@@ -1,7 +1,7 @@
 [package]
 name = "voterpay"
 description = "Pays a validator's declared reward share to its voters on the IceRoot network, exactly as the indexer measures it."
-version = "0.1.0-beta.10"
+version = "0.1.0-beta.11"
 edition = "2024"
 rust-version = "1.98"
 license = "AGPL-3.0-only"
@@ -21,9 +21,9 @@ unused_must_use = "deny"
 # Only the client crates of Heartwood Core: transaction builders and the fee floor, the address and
 # key types, and the encrypted key file. The tag is the release the tool is built and tested against.
 [dependencies]
-heartwood-crypto = { git = "https://github.com/iceroot-network/heartwood-core", tag = "v0.2.2-testnet.1" }
-heartwood-primitives = { git = "https://github.com/iceroot-network/heartwood-core", tag = "v0.2.2-testnet.1" }
-heartwood-keystore = { git = "https://github.com/iceroot-network/heartwood-core", tag = "v0.2.2-testnet.1" }
+heartwood-crypto = { git = "https://github.com/iceroot-network/heartwood-core", tag = "v0.2.3-testnet.1" }
+heartwood-primitives = { git = "https://github.com/iceroot-network/heartwood-core", tag = "v0.2.3-testnet.1" }
+heartwood-keystore = { git = "https://github.com/iceroot-network/heartwood-core", tag = "v0.2.3-testnet.1" }
 clap = { version = "4.6.7", default-features = false, features = ["derive", "error-context", "help", "std", "usage"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 sha2 = { version = "0.11", features = ["zeroize"] }

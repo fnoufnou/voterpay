@@ -18,6 +18,7 @@
 //!   "confirm_timeout_seconds": 900,
 //!   "runway_intervals": 3,
 //!   "deadline_warning_hours": 12,
+//!   "closing_margin_minutes": 15,
 //!   "max_indexer_lag_blocks": 30
 //! }
 //! ```
@@ -68,6 +69,9 @@ pub struct Config {
     pub runway_intervals: u32,
     /// The check warns when an interval still owes and its window ends within this many hours.
     pub deadline_warning_hours: u64,
+    /// Start no payment for an interval whose window ends within this time: it might arrive too
+    /// late to count. Twice as long when the payout wallet is refilled first.
+    pub closing_margin_minutes: u64,
     /// The most blocks the indexer may be behind the relay.
     pub max_indexer_lag_blocks: u64,
     /// Optional: the most ROOT one batch may pay to voters. A batch above it is not signed. It
@@ -85,6 +89,9 @@ pub struct Config {
     pub vault_address: Option<String>,
     /// ROOT that stays in the validator account, on top of the voters' part of the running interval.
     pub vault_keep: u128,
+    /// Optional: an address that `voterpay-notify` calls after every run, so that a monitoring
+    /// service can tell when the runs stop.
+    pub heartbeat_url: Option<String>,
     /// Optional: payout addresses of other declarations that the operator pays from elsewhere,
     /// such as the old address during a change of payout address. They raise no finding.
     pub other_payout_addresses: Vec<String>,
@@ -117,6 +124,7 @@ impl Config {
             "confirm_timeout_seconds",
             "runway_intervals",
             "deadline_warning_hours",
+            "closing_margin_minutes",
             "max_indexer_lag_blocks",
             "max_batch",
             "shared_wallet",
@@ -124,6 +132,7 @@ impl Config {
             "vault_address",
             "vault_keep",
             "other_payout_addresses",
+            "heartbeat_url",
         ];
         if let Some(map) = value.as_object()
             && let Some(unknown) = map.keys().find(|k| !known.contains(&k.as_str()))
@@ -183,12 +192,23 @@ impl Config {
             runway_intervals: u32::try_from(num("runway_intervals", if filled_by_rewards { 1 } else { 3 })?)
                 .map_err(fail("runway_intervals"))?,
             deadline_warning_hours: num("deadline_warning_hours", 12)?,
+            closing_margin_minutes: num("closing_margin_minutes", 15)?,
             max_indexer_lag_blocks: num("max_indexer_lag_blocks", 30)?,
             max_batch: if value.get("max_batch").is_some() { Some(units("max_batch", 0)?) } else { None },
             shared_wallet,
             refill_key_file,
             vault_address: value.get("vault_address").and_then(Value::as_str).map(str::to_owned),
             vault_keep: units("vault_keep", 1_000_000_000_000_000_000)?,
+            heartbeat_url: match value.get("heartbeat_url") {
+                None => None,
+                Some(Value::String(url))
+                    if url.starts_with("https://")
+                        && !url.contains(|c: char| c.is_whitespace() || c == '"' || c == '\\') =>
+                {
+                    Some(url.clone())
+                }
+                Some(_) => return Err(Error("heartbeat_url must be an https:// address".to_owned())),
+            },
             other_payout_addresses: match value.get("other_payout_addresses") {
                 None => Vec::new(),
                 Some(Value::Array(list)) if list.iter().all(Value::is_string) => {

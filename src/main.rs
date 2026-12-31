@@ -5,6 +5,8 @@
 //! voterpay --config voterpay.json plan      # what is owed now; signs and sends nothing
 //! voterpay --config voterpay.json run       # pay what is owed, then check
 //! voterpay --config voterpay.json check     # health and findings only
+//! voterpay --config voterpay.json payouts   # the last payouts
+//! voterpay --config voterpay.json voter A   # what the voter with address A was owed and paid
 //! voterpay --config voterpay.json resign    # sign a refused batch again, with the same nonces
 //! voterpay --config voterpay.json abandon   # close a batch of which a part can never be included
 //! voterpay --config voterpay.json acknowledge   # silence final shortfalls you know of
@@ -63,6 +65,17 @@ enum Command {
     Resign,
     /// Close the batch in flight once the rest of it can never be included.
     Abandon,
+    /// Show the last payouts, newest first; needs no network.
+    Payouts {
+        /// How many.
+        #[arg(default_value_t = 10)]
+        count: usize,
+    },
+    /// Show what one voter was owed and paid in the last periods.
+    Voter {
+        /// The voter's address.
+        address: String,
+    },
     /// Accept the final shortfalls of closed intervals, so that they no longer raise the alarm.
     Acknowledge,
     /// Make a new payout wallet: a new key_file, and its 24 words in a new private file. Write the
@@ -125,6 +138,15 @@ fn write_new_phrase(path: &Path) -> Result<()> {
 
 fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
     let config = Config::load(&cli.config)?;
+    if let Command::Payouts { count } = &cli.command {
+        let all = voterpay::journal::payouts(&config.state_dir)?;
+        let lines: Vec<String> = all.iter().rev().take(*count).map(voterpay::run::payout_line).collect();
+        if lines.is_empty() {
+            report.add(Level::Ok, "no payout has been completed yet");
+        }
+        report.fact("payouts", json!(lines));
+        return Ok(());
+    }
     let chain = Chain::load(&config.crypto_dir)?;
     if let Command::NewWallet { mnemonic_out } = &cli.command {
         if config.key_file.exists() {
@@ -172,8 +194,9 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
         refill: refill.as_ref(),
     };
     let open_key = || PayoutKey::open(&config.key_file, &config.passphrase_file);
-    match cli.command {
-        Command::Address | Command::Import { .. } | Command::NewWallet { .. } => Ok(()),
+    match &cli.command {
+        Command::Address | Command::Import { .. } | Command::NewWallet { .. } | Command::Payouts { .. } => Ok(()),
+        Command::Voter { address } => ctx.voter(address, report),
         Command::Plan => {
             // Without a key file (a trial before the setup) the plan takes the declared address.
             let our = if config.key_file.exists() {
@@ -202,7 +225,8 @@ fn execute(cli: &Cli, report: &mut Report) -> Result<()> {
         Command::Check => {
             let our = open_key()?.address.to_text(chain.hrp());
             let at = ctx.health(report)?;
-            ctx.check(&our, &at, None, report)
+            ctx.check(&our, &at, None, report)?;
+            ctx.outlook(report)
         }
         Command::Run => {
             let journal = Journal::open(&config.state_dir)?;

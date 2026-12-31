@@ -96,9 +96,13 @@ pub struct Owed {
     /// For each interval (by its start) in which a voter was not found: what is owed to voters
     /// that are not in `payments`.
     pub missing: Vec<(u64, u128)>,
+    /// Shortfalls of voters that hold too many assets for the relay to take any payment to them.
+    pub too_heavy: Vec<(String, u128)>,
+    /// How many balances each voter of `payments` holds, which bounds the size of a transfer.
+    pub rows: BTreeMap<String, usize>,
     /// What the payments carry for each interval (by its start).
     pub paid_by_interval: BTreeMap<u64, u128>,
-    /// What is left unpaid for each interval: `below_minimum` and `unpayable`.
+    /// What is left unpaid for each interval: `below_minimum`, `unpayable` and `too_heavy`.
     pub left_by_interval: BTreeMap<u64, u128>,
 }
 
@@ -106,6 +110,20 @@ impl Owed {
     /// The sum of the payments.
     pub fn total(&self) -> u128 {
         self.payments.iter().fold(0u128, |sum, (_, amount)| sum.saturating_add(*amount))
+    }
+
+    /// Take `voter` out of the payments, because no transfer to it would be accepted. `lines` are
+    /// the voters' lines that this was worked out from.
+    pub fn set_aside(&mut self, voter: &str, lines: &[VoterLine]) {
+        let Some(at) = self.payments.iter().position(|(address, _)| address == voter) else { return };
+        self.too_heavy.push(self.payments.remove(at));
+        for line in lines.iter().filter(|l| l.voter == voter && l.shortfall() > 0) {
+            if let Some(paid) = self.paid_by_interval.get_mut(&line.start_ms) {
+                *paid = paid.saturating_sub(line.shortfall());
+                let left = self.left_by_interval.entry(line.start_ms).or_insert(0);
+                *left = left.saturating_add(line.shortfall());
+            }
+        }
     }
 }
 
@@ -181,11 +199,49 @@ pub fn owed(
     Ok(owed)
 }
 
-/// The payments in batches of at most `max_outputs` (a `TRANSFER` carries 1 to 256 outputs), in
-/// the order given.
-pub fn batches(payments: &[(String, u128)], max_outputs: usize) -> Vec<Vec<(String, u128)>> {
+/// The most balance rows of one transfer that a relay's pool takes (`docs/spec/assets.md` section
+/// 13): the balances of every recipient, and of the sender for at most half of the limit.
+pub const MAX_ROWS: usize = 4_096;
+/// The rows of the recipients that one transfer is planned with. It fits whatever the sender holds,
+/// and mostly leaves room for assets that the recipients get before the transfer is in a block.
+pub const PLANNED_ROWS: usize = MAX_ROWS / 2;
+
+/// Whether the pool takes a transfer to one account of `rows` balances from one of `own` balances.
+pub fn can_be_paid(rows: usize, own: usize) -> bool {
+    rows.saturating_add(own.min(MAX_ROWS / 2)) <= MAX_ROWS
+}
+
+/// The payments in batches of at most `max_outputs` (a `TRANSFER` carries 1 to 256 outputs) and of
+/// at most [`PLANNED_ROWS`] balances, in the order given. An account that holds more than that gets
+/// a transfer of its own, after all others, so that a refusal of it holds up nobody else's.
+pub fn batches(
+    payments: &[(String, u128)],
+    rows: &BTreeMap<String, usize>,
+    max_outputs: usize,
+) -> Vec<Vec<(String, u128)>> {
     let size = max_outputs.clamp(1, 256);
-    payments.chunks(size).map(<[_]>::to_vec).collect()
+    let mut out: Vec<Vec<(String, u128)>> = Vec::new();
+    let mut alone = Vec::new();
+    let mut used = 0usize;
+    for payment in payments {
+        let held = rows.get(&payment.0).copied().unwrap_or(1);
+        if held > PLANNED_ROWS {
+            alone.push(vec![payment.clone()]);
+            continue;
+        }
+        match out.last_mut() {
+            Some(batch) if batch.len() < size && used.saturating_add(held) <= PLANNED_ROWS => {
+                batch.push(payment.clone());
+                used = used.saturating_add(held);
+            }
+            _ => {
+                out.push(vec![payment.clone()]);
+                used = held;
+            }
+        }
+    }
+    out.append(&mut alone);
+    out
 }
 
 /// The share of `pool` at `basis_points`, rounded down as the indexer rounds it (section 6.3).
@@ -212,8 +268,35 @@ pub struct Terms {
     pub payout_address: String,
     /// The share, in basis points.
     pub share_basis_points: u32,
+    /// The interval's length in days.
+    pub interval_days: u32,
     /// When it takes effect, in milliseconds since 1970.
     pub effective_from_ms: u64,
+}
+
+/// The promise in force and the next end of one of its intervals.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NextEnd {
+    /// The share, in basis points.
+    pub share_basis_points: u32,
+    /// The interval's length in days.
+    pub interval_days: u32,
+    /// When the interval ends, in milliseconds since 1970.
+    pub end_ms: u64,
+}
+
+/// The first interval of `declarations` (in block order) that ends after `now_ms`: of the terms in
+/// force, or of the first that are still to come.
+pub fn next_end(declarations: &[Terms], now_ms: u64) -> Option<NextEnd> {
+    let in_force = declarations.iter().rev().find(|d| d.effective_from_ms <= now_ms);
+    let terms = in_force.or_else(|| declarations.iter().min_by_key(|d| d.effective_from_ms))?;
+    let length = 86_400_000 * u64::from(terms.interval_days.max(1));
+    let passed = now_ms.saturating_sub(terms.effective_from_ms) / length;
+    Some(NextEnd {
+        share_basis_points: terms.share_basis_points,
+        interval_days: terms.interval_days,
+        end_ms: terms.effective_from_ms.saturating_add((passed + 1).saturating_mul(length)),
+    })
 }
 
 /// A stretch of time in which the declared payout address is not this tool's.
@@ -371,10 +454,21 @@ mod tests {
     #[test]
     fn more_than_256_voters_make_several_transfers() {
         let payments: Vec<(String, u128)> = (0..600).map(|n| (format!("tice1v{n:04}"), 1)).collect();
-        let split = batches(&payments, 256);
+        let split = batches(&payments, &BTreeMap::new(), 256);
         assert_eq!(split.iter().map(Vec::len).collect::<Vec<_>>(), vec![256, 256, 88]);
-        assert_eq!(batches(&payments, 1_000)[0].len(), 256);
+        assert_eq!(batches(&payments, &BTreeMap::new(), 1_000)[0].len(), 256);
         assert_eq!(split.concat(), payments);
+    }
+
+    #[test]
+    fn voters_with_many_assets_make_smaller_transfers_and_the_heaviest_come_last() {
+        let payments: Vec<(String, u128)> = (0..5).map(|n| (format!("tice1v{n}"), 1)).collect();
+        let rows =
+            [3_000, 1_000, 1_000, 1_000, 48].iter().enumerate().map(|(n, r)| (format!("tice1v{n}"), *r)).collect();
+        let names: Vec<Vec<String>> =
+            batches(&payments, &rows, 256).iter().map(|b| b.iter().map(|(v, _)| v[6..].to_owned()).collect()).collect();
+        assert_eq!(names, [vec!["1", "2"], vec!["3", "4"], vec!["0"]]);
+        assert!(can_be_paid(PLANNED_ROWS, usize::MAX) && can_be_paid(4_095, 1) && !can_be_paid(4_096, 1));
     }
 
     #[test]
@@ -384,6 +478,7 @@ mod tests {
         let terms = |address: &str, from: u64| Terms {
             payout_address: address.to_owned(),
             share_basis_points: 5_000,
+            interval_days: 1,
             effective_from_ms: from,
         };
         let declared = [terms("tice1validator", 1_000), terms(P, 2_000)];
@@ -404,6 +499,7 @@ mod tests {
         let terms = |share: u32, from: u64| Terms {
             payout_address: P.to_owned(),
             share_basis_points: share,
+            interval_days: 1,
             effective_from_ms: from,
         };
         let declared = [terms(9_000, 1_000), terms(2_000, 5_000)];

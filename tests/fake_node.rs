@@ -63,6 +63,8 @@ struct Node {
     fee_floor: u128,
     /// Refuse the transfer with this nonce with this code.
     refuse: Option<(u64, &'static str)>,
+    /// How many assets other than ROOT an account holds. The pool counts them.
+    assets: BTreeMap<String, usize>,
     /// The indexer claims that nothing was credited.
     forgetful: bool,
     /// The indexer's list of votes leaves this voter out.
@@ -88,6 +90,13 @@ impl Node {
     }
     fn confirmed(&self, address: &str) -> u64 {
         self.ledger.iter().filter(|t| t.sender == address).map(|t| t.nonce).max().unwrap_or(0)
+    }
+    /// Whether the pool refuses a transfer for the balances of its accounts (`assets.md` section 13).
+    fn too_heavy(&self, tx: &Tx) -> bool {
+        let held = |address: &str| 1 + self.assets.get(address).copied().unwrap_or(0);
+        let own = held(&tx.sender) * (1 + tx.outputs.iter().filter(|(to, _)| *to == tx.sender).count());
+        let others: usize = tx.outputs.iter().filter(|(to, _)| *to != tx.sender).map(|(to, _)| held(to)).sum();
+        own.min(2_048) + others > 4_096
     }
     /// A block that includes every transaction of the pool whose nonce is next.
     fn mine(&mut self) {
@@ -184,8 +193,11 @@ impl Node {
                 ok(json!({ "nonce": nonce.to_string(), "mempool_nonce": pooled.to_string() }))
             }
             "/account/balance" => {
-                ok(json!({ "balances": [{ "value": self.balances.get(&address).copied().unwrap_or(0).to_string(),
-                "currency": { "symbol": "ROOT" } }] }))
+                let mut list = vec![json!({ "value": self.balances.get(&address).copied().unwrap_or(0).to_string(),
+                    "currency": { "symbol": "ROOT" } })];
+                let assets = self.assets.get(&address).copied().unwrap_or(0);
+                list.extend((0..assets).map(|n| json!({ "value": "1", "currency": { "symbol": format!("A{n}") } })));
+                ok(json!({ "balances": list }))
             }
             "/validator/list" => {
                 let latest = self.terms.last().map(|(at, share, payout)| {
@@ -204,7 +216,7 @@ impl Node {
                     .terms
                     .iter()
                     .map(|(at, share, payout)| {
-                        json!({ "payout_address": payout, "share_basis_points": share,
+                        json!({ "payout_address": payout, "share_basis_points": share, "interval_days": self.days,
                     "effective_from_ms": voterpay::plan::effective_from_ms(self.epoch, *at, self.days as u32) })
                     })
                     .collect();
@@ -326,6 +338,8 @@ impl Node {
                         "fee_too_low"
                     } else if let Some((_, code)) = self.refuse.filter(|(nonce, _)| *nonce == tx.nonce) {
                         code
+                    } else if self.too_heavy(&tx) {
+                        "too_many_balance_rows"
                     } else if tx.nonce != next {
                         "bad_nonce"
                     } else {
@@ -427,6 +441,7 @@ impl World {
             ledger: Vec::new(),
             fee_floor: 0,
             refuse: None,
+            assets: BTreeMap::new(),
             forgetful: false,
             hidden: None,
             late: Vec::new(),
@@ -1057,4 +1072,173 @@ fn one_run_refills_and_pays_when_the_network_is_quick() {
     has(&report, Level::Ok, "paid and final");
     assert_eq!(report.level(), Level::Ok);
     w.assert_paid_once();
+}
+
+/// Every voter gets `assets` assets.
+fn spam(w: &World, assets: usize) {
+    let mut node = w.wire.0.borrow_mut();
+    let voters: Vec<String> = node.intervals[0].voters.keys().cloned().collect();
+    node.assets.extend(voters.into_iter().map(|v| (v, assets)));
+}
+
+/// Hourly runs, with a block after each, until no batch is in flight. Returns the last report.
+fn settle(w: &World) -> Report {
+    for _ in 0..12 {
+        let report = w.run();
+        w.mine();
+        if !w.pending() {
+            return report;
+        }
+    }
+    panic!("the batch is stuck")
+}
+
+#[test]
+fn a_voter_with_too_many_assets_does_not_hold_up_the_others() {
+    let w = World::new("heavy", 600, 1, 2 * HOUR);
+    let (heavy, owed) = {
+        let mut node = w.wire.0.borrow_mut();
+        let first = node.intervals[0].voters.iter().next().map(|(v, a)| (v.clone(), *a)).unwrap();
+        node.assets.insert(first.0.clone(), 5_000);
+        first
+    };
+    has(&w.run(), Level::Warn, "holds too many assets");
+    w.mine();
+    let report = settle(&w);
+    has(&report, Level::Ok, "paid and final");
+    assert_eq!(report.level(), Level::Warn, "{:?}", report.findings());
+    {
+        let node = w.wire.0.borrow();
+        assert_eq!(node.ledger.iter().map(|t| t.outputs.len()).sum::<usize>(), 599);
+        assert_eq!(node.balances.get(&heavy), None);
+    }
+    // It gets its part as soon as it holds fewer.
+    w.wire.0.borrow_mut().assets.clear();
+    w.run();
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    assert_eq!(w.wire.0.borrow().balances.get(&heavy), Some(&owed));
+    w.assert_paid_once();
+}
+
+#[test]
+fn assets_sent_to_every_voter_only_make_the_transfers_smaller() {
+    let w = World::new("spam", 600, 1, 2 * HOUR);
+    spam(&w, 16);
+    assert_eq!(w.run().level(), Level::Ok);
+    w.mine();
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+    assert_eq!(w.wire.0.borrow().ledger.len(), 5);
+}
+
+#[test]
+fn assets_that_arrive_after_the_signing_make_the_batch_smaller() {
+    let w = World::new("spamlate", 600, 1, 2 * HOUR);
+    w.run();
+    w.wire.0.borrow_mut().pool.clear();
+    spam(&w, 40);
+    let report = w.run();
+    has(&report, Level::Ok, "made the batch smaller");
+    assert_eq!(report.level(), Level::Ok, "{:?}", report.findings());
+    w.mine();
+    settle(&w);
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn the_large_transfer_counts_when_it_is_included_after_all() {
+    // Another node still held the first signing, and its block takes it: nobody is paid twice.
+    let w = World::new("spamold", 300, 1, 2 * HOUR);
+    w.run();
+    let old = std::mem::take(&mut w.wire.0.borrow_mut().pool);
+    spam(&w, 40);
+    has(&w.run(), Level::Ok, "made the batch smaller");
+    w.wire.0.borrow_mut().pool = old;
+    w.mine();
+    settle(&w);
+    assert_eq!(w.run().level(), Level::Ok);
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_transfer_with_nobody_left_in_it_makes_way_for_the_rest() {
+    let mut w = World::new("filler", 4, 1, 2 * HOUR);
+    w.config.max_outputs = 1;
+    w.run();
+    let heavy = {
+        let mut node = w.wire.0.borrow_mut();
+        let to = node.pool[0].outputs[0].0.clone();
+        node.pool.clear();
+        node.assets.insert(to.clone(), 5_000);
+        to
+    };
+    has(&w.run(), Level::Ok, "made the batch smaller");
+    w.mine();
+    has(&settle(&w), Level::Warn, "holds too many assets");
+    let node = w.wire.0.borrow();
+    assert_eq!(node.balances.get(&heavy), None);
+    assert!(node.intervals[0].voters.iter().all(|(v, a)| *v == heavy || node.balances.get(v) == Some(a)));
+}
+
+/// Moves the window of the interval so that it ends `left` ms from now.
+fn late_world(name: &str, left: u64) -> World {
+    World::new(name, 3, 1, DAY - left)
+}
+
+#[test]
+fn a_late_payment_raises_no_alarm_about_what_it_just_paid() {
+    let mut w = late_world("late-paid", 2 * HOUR);
+    w.config.confirm_timeout_seconds = 30;
+    w.wire.0.borrow_mut().mines_itself = true;
+    let report = w.run();
+    has(&report, Level::Ok, "paid and final");
+    assert_eq!(report.level(), Level::Ok, "{:?}", report.findings());
+    w.assert_paid_once();
+}
+
+#[test]
+fn a_batch_on_its_way_raises_no_alarm_either() {
+    let w = late_world("late-in-flight", 2 * HOUR);
+    assert_eq!(w.run().level(), Level::Ok);
+    assert!(w.pending());
+}
+
+#[test]
+fn nothing_is_paid_in_the_last_minutes_of_a_window() {
+    let w = late_world("closing", 10 * 60_000);
+    let report = w.run();
+    has(&report, Level::Critical, "too late to pay");
+    assert!(!report.to_text().contains("nothing is owed"));
+    assert_eq!(w.wire.0.borrow().submissions, 0);
+    assert!(!w.pending());
+}
+
+#[test]
+fn a_refill_needs_more_time_before_the_window_ends() {
+    let mut w = late_world("closing-refill", 25 * 60_000);
+    w.refill = Some(PayoutKey::from_secret(mnemonic::account(W0, 2).0));
+    w.run();
+    assert_eq!(w.wire.0.borrow().submissions, 0);
+    w.refill = None;
+    w.run();
+    assert_eq!(w.wire.0.borrow().submissions, 1);
+}
+
+#[test]
+fn the_history_shows_what_a_voter_got_and_when_the_next_payout_is() {
+    let w = World::new("history", 3, 1, 2 * HOUR);
+    w.run();
+    w.mine();
+    w.run();
+    let one = voter(&w.chain, 1);
+    let report = w.act(|ctx, _, report| ctx.voter(&one, report));
+    let text = report.to_text();
+    assert!(text.contains("0.0010 ROOT") && text.contains("in transaction"), "{text}");
+    assert!(!text.contains("short"), "{text}");
+    let report = w.act(|ctx, _, report| ctx.outlook(report));
+    let text = report.to_text();
+    assert!(text.contains("50% of your rewards, every day") && text.contains("to 3 voters in 1 transfer(s)"), "{text}");
+    assert_eq!(voterpay::journal::payouts(&w.dir).unwrap().len(), 1);
 }

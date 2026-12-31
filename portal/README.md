@@ -1,6 +1,6 @@
 # Your payout page
 
-A small page that shows your voters what you owe and what you paid. They can fill in their address to see their own payouts.
+A small page that shows your voters what you owe and what you paid. They can fill in their address to see their own payouts, and those of the other validators they vote for.
 
 The page is four plain files, without a build step or packages. It reads public figures from the IceRoot API in the visitor's browser. It doesn't talk to your server and it has no keys, so you can host it anywhere.
 
@@ -25,7 +25,7 @@ Already have a page where it should go? Upload `style.css`, `config.js` and `app
 
 | File | What you change there |
 |---|---|
-| `config.js` | The heading, the number of periods and the network |
+| `config.js` | The heading, the number of periods, the network, and whether voters can check their other validators too |
 | `style.css` | Colours, font and corners, all at the top |
 | `index.html` | The page around it, such as your logo and menu |
 | `app.js` | The texts and what the page shows |

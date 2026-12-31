@@ -34,9 +34,9 @@
     }
   }
   const ask = (path, fields) => (queue = queue.catch(() => {}).then(() => request(path, fields)));
-  const payouts = (voter) =>
+  const payouts = (voter, validator = settings.validator) =>
     ask("/indexer/api/validator/sharing", {
-      validator_identifier: { name: settings.validator },
+      validator_identifier: { name: validator },
       limit: Math.min(Math.max(settings.periods, 1), 100),
       ...(voter ? { voter } : {}),
     });
@@ -82,6 +82,45 @@
   }
 
   // ---------- one voter ----------
+  const explorerLink = (validator) => {
+    const link = make("a", "", validator);
+    link.href = `${settings.explorer}/validator/${encodeURIComponent(validator)}?net=${encodeURIComponent(settings.network)}`;
+    return link;
+  };
+  const received = (data) => data.intervals.filter((i) => i.voter && (i.voter.expected !== "0" || i.voter.credited !== "0"));
+
+  // Everything this voter was owed, by each validator in its vote.
+  async function everyValidator(voter, result) {
+    const account = await ask("/api/account/details", { account_identifier: { address: voter } });
+    const names = (account.vote || []).map((vote) => vote.validator).sort();
+    if (!names.length) return void result.replaceChildren(make("p", "", "This address has no vote right now."));
+    const rows = [];
+    let silent = 0;
+    for (const [n, name] of names.entries()) {
+      result.replaceChildren(make("p", "vp-muted", `Looking at ${name}, ${n + 1} of ${names.length}…`));
+      let mine;
+      try {
+        mine = received(await payouts(voter, name));
+      } catch {
+        rows.push(make("tr", "", make("td", "", explorerLink(name)), make("td", "", "?"), make("td", "", "?"), make("td", "", "No answer")));
+        continue;
+      }
+      if (!mine.length) { silent++; continue; }
+      const sum = (key) => mine.reduce((total, i) => total + BigInt(i.voter[key]), 0n);
+      const [owed, paid] = [number(sum("expected")), number(sum("credited"))];
+      const open = mine.some((i) => i.state !== "closed" && BigInt(i.voter.credited) < BigInt(i.voter.expected));
+      const [text, className] = status({ state: open ? "settling" : "closed" }, owed, paid);
+      rows.push(make("tr", "", make("td", "", explorerLink(name)), make("td", "", amount(owed)), make("td", "", amount(paid)), make("td", className, text)));
+    }
+    const head = ["Validator", "Owed", "Paid", "Status"];
+    result.replaceChildren(...[
+      rows.length ? make("div", "vp-scroll", make("table", "",
+        make("thead", "", make("tr", "", ...head.map((text) => make("th", "", text)))), make("tbody", "", ...rows))) : null,
+      make("p", "vp-muted", `Added up over the last ${settings.periods} periods of each validator you vote for now.${
+        silent ? ` ${silent} of them owed you nothing, for example because they don't share.` : ""}`),
+    ].filter(Boolean));
+  }
+
   const ERRORS = {
     invalid_request: "This address isn't right. Copy it again from your wallet.",
     offline: "The IceRoot API doesn't answer right now. Try again in a minute.",
@@ -104,10 +143,21 @@
       try {
         const voter = input.value.trim().toLowerCase();
         if (!/^t?ice1[02-9ac-hj-np-z]{20,90}$/.test(voter)) throw new Error("invalid_request");
-        const mine = (await payouts(voter)).intervals.filter((i) => i.voter && (i.voter.expected !== "0" || i.voter.credited !== "0"));
+        const mine = received(await payouts(voter));
         result.replaceChildren(mine.length
           ? table(mine, true)
           : make("p", "", "There are no payouts for this address in these periods. Just voted? Your first payout comes after the current period ends."));
+        if (settings.allValidators) {
+          const more = make("button", "vp-more", "Show all my validators");
+          more.type = "button";
+          const all = make("div");
+          more.addEventListener("click", async () => {
+            more.disabled = true;
+            await everyValidator(voter, all).catch((error) => all.replaceChildren(make("p", "", problem(error))));
+            more.disabled = false;
+          });
+          result.append(more, all);
+        }
       } catch (error) {
         result.replaceChildren(make("p", "", problem(error)));
       } finally {
@@ -123,8 +173,7 @@
     const data = await payouts();
     const intervals = data.intervals;
     const heading = settings.title ? make("h2", "", settings.title) : null;
-    const link = make("a", "", settings.validator);
-    link.href = `${settings.explorer}/validator/${encodeURIComponent(settings.validator)}?net=${encodeURIComponent(settings.network)}`;
+    const link = explorerLink(settings.validator);
     if (!intervals.length) {
       root.replaceChildren(...[heading, make("p", "", link, " has no finished payout period yet.")].filter(Boolean));
       return;

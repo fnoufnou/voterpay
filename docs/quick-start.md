@@ -7,7 +7,7 @@ Setting up takes about fifteen minutes. After that you wait for the network: wit
 Make sure you have:
 
 - a registered validator on the testnet
-- the relay that your validator uses, running Heartwood Core v0.2.2 or a compatible release
+- the relay that your validator uses, running Heartwood Core v0.2.3 or a compatible release
 - Ubuntu 24.04 or Debian 13, with 3 GB of free disk space
 - the 24 words of your validator wallet
 
@@ -39,7 +39,7 @@ IceRoot advises to keep this API closed on a validator's relay, so open it for e
 ## 1. Run the installer
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/v0.1.0-beta.11/install.sh | sudo bash
 ```
 
 Logged in as root? Leave out `sudo`.
@@ -52,6 +52,7 @@ It asks you for:
 - how you want to pay (press Enter for a payout wallet that Voterpay refills) and the 24 words of your validator wallet
 - the address of your vault, if you want what's left to go to a wallet of your own every day
 - a Telegram bot, if you want messages on your phone
+- the address of a monitoring service, if you want to hear it when this machine is down
 - a folder for [your payout page](../portal/README.md), if you want one on your website
 
 Did something go wrong halfway, or did you change your mind? Type `voterpay setup` to go through the questions again. It keeps what you already filled in.
@@ -80,7 +81,7 @@ Send enough ROOT for about three payouts, plus a little for the fees. As a guide
 voterpay status
 ```
 
-If it says nothing about your payout address, you're all set.
+It shows your promise and when your next payout is. If it says nothing about your payout address, you're all set.
 
 ## What happens next
 

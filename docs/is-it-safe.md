@@ -25,9 +25,11 @@ Before it signs a payout, `verify` in [src/run.rs](../src/run.rs) compares the t
 | Every hour | Your own relay, at the address you filled in | Check the blocks, send the transfers |
 | Every hour | The indexer: IceRoot's `api-testnet.iceroot.com`, or your own | Read what is owed. It gets the name of your validator and the addresses of voters, which are public |
 | After a run, if you switched it on | `api.telegram.org` | Your own messages, through your own bot |
+| Once a day, if Telegram is on, and when you type `voterpay status` | `raw.githubusercontent.com` | See whether there is a newer version. It sends nothing about you |
+| After a run, if you switched it on | The monitoring service that you chose | Show that your machine is still running |
 | Only when you install or update | `github.com`, `raw.githubusercontent.com`, `static.rust-lang.org`, `crates.io` and your system's package servers | Get the source, the compiler and packages |
 
-There is no telemetry, and it never updates itself. The program contacts only the relay and the indexer (`Http` and `Https` in [src/api.rs](../src/api.rs)), and [deploy/voterpay-notify](../deploy/voterpay-notify) sends the Telegram messages.
+There is no telemetry, and it never updates itself. The program contacts only the relay and the indexer (`Http` and `Https` in [src/api.rs](../src/api.rs)), and [deploy/voterpay-notify](../deploy/voterpay-notify) sends the Telegram messages, calls your monitoring service and looks for a newer version.
 
 The payout page runs in your visitors' browsers and reads the public IceRoot API. It has nothing to do with your keys.
 

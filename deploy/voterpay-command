@@ -14,6 +14,8 @@ Everyday
   voterpay plan         Show who is owed what right now (sends nothing)
   voterpay run          Pay now, instead of waiting for the hourly run
   voterpay address      Show the payout address to announce your share with
+  voterpay payouts      Show the last payouts
+  voterpay voter ADDR   Show what one voter was owed and paid
   voterpay logs         Show what the last runs did
 
 Manage
@@ -76,11 +78,19 @@ case "$1" in
     [ -e /etc/voterpay/telegram.env ] || { echo "Telegram is off. Switch it on with: voterpay setup" >&2; exit 1; }
     as_user "$home/bin/voterpay-notify" test && echo "Sent."
     ;;
+  voter)
+    [ -n "${2:-}" ] || { echo "Name an address, for example: voterpay voter tice1..." >&2; exit 1; }
+    as_user "$home/bin/voterpay" --config "$config" voter "$2"
+    ;;
   status)
     if systemctl is-active --quiet voterpay.timer; then
       echo "Hourly payouts: on, also after a restart of this machine"
     else
       echo "Hourly payouts: OFF (switch on with: voterpay start)"
+    fi
+    newest=$(curl -fsS -m 5 "https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh" 2> /dev/null | sed -n 's/^VERSION=//p' | tr -d "\"'" || true)
+    if [ -n "$newest" ] && [ "$newest" != "$(cat "$home/VERSION" 2> /dev/null)" ]; then
+      echo "There is another version: $newest (install it with: voterpay update)"
     fi
     as_user "$home/bin/voterpay" --config "$config" check
     ;;

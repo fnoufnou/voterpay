@@ -46,6 +46,7 @@
 #voterpay label { flex: 1 0 100%; font-size: .9rem; color: var(--vp-muted); }
 #voterpay input { flex: 1 1 16rem; min-width: 0; height: 46px; padding: 0 12px; border: 1px solid var(--vp-muted); border-radius: var(--vp-radius); background: var(--vp-card); color: inherit; font: inherit; }
 #voterpay button { height: 46px; padding: 0 20px; border: 0; border-radius: var(--vp-radius); background: var(--vp-accent); color: var(--vp-on-accent); font: inherit; font-weight: 600; cursor: pointer; }
+#voterpay .vp-more { margin: 16px 0; }
 #voterpay button:disabled { opacity: .6; cursor: wait; }
 #voterpay :focus-visible { outline: 3px solid var(--vp-accent); outline-offset: 2px; }
 #voterpay .vp-scroll { overflow-x: auto; }

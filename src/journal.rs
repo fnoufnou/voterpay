@@ -109,6 +109,15 @@ impl Pending {
         })
     }
 
+    /// Note that `amount` of the batch is not paid by it after all. Which intervals it was for is not
+    /// kept, so it comes off each of them: the record may say too little was paid, never too much,
+    /// and what is still owed can be paid later.
+    pub fn leave_out(&mut self, amount: u128) {
+        for paid in self.paid_by_interval.values_mut() {
+            *paid = paid.saturating_sub(amount);
+        }
+    }
+
     /// The sum of the outputs.
     pub fn total(&self) -> u128 {
         self.entries.iter().flat_map(|e| e.outputs.iter()).fold(0u128, |sum, (_, v)| sum.saturating_add(*v))
@@ -125,6 +134,29 @@ fn amounts(value: Option<&Value>) -> Result<BTreeMap<u64, u128>> {
         out.insert(start, amount);
     }
     Ok(out)
+}
+
+/// The batch in flight as `dir` holds it, if there is one. Read without the lock.
+pub fn pending(dir: &Path) -> Result<Option<Pending>> {
+    match fs::read_to_string(dir.join("pending.json")) {
+        Ok(text) => Pending::from_json(&serde_json::from_str(&text).map_err(fail("pending.json"))?).map(Some),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error(format!("reading pending.json: {e}"))),
+    }
+}
+
+/// The finished batches of the record, oldest first, each as the JSON line that was written. Read
+/// without the lock.
+pub fn payouts(dir: &Path) -> Result<Vec<Value>> {
+    match fs::read_to_string(dir.join("payouts.jsonl")) {
+        Ok(text) => text
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).map_err(fail("payouts.jsonl")))
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(Error(format!("reading payouts.jsonl: {e}"))),
+    }
 }
 
 /// The final shortfalls the operator knows of, by interval start: those left unpaid on purpose
@@ -176,15 +208,7 @@ impl Journal {
 
     /// The batch in flight, if there is one.
     pub fn pending(&self) -> Result<Option<Pending>> {
-        let path = self.dir.join("pending.json");
-        match fs::read_to_string(&path) {
-            Ok(text) => {
-                let value: Value = serde_json::from_str(&text).map_err(fail("pending.json"))?;
-                Pending::from_json(&value).map(Some)
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(Error(format!("reading pending.json: {e}"))),
-        }
+        pending(&self.dir)
     }
 
     /// Record `pending` as the batch in flight (durably, before it is submitted).
@@ -225,14 +249,8 @@ impl Journal {
 
     /// What finished batches paid for each interval, from the record.
     pub fn paid_by_interval(&self) -> Result<BTreeMap<u64, u128>> {
-        let text = match fs::read_to_string(self.dir.join("payouts.jsonl")) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-            Err(e) => return Err(Error(format!("reading payouts.jsonl: {e}"))),
-        };
         let mut out: BTreeMap<u64, u128> = BTreeMap::new();
-        for line in text.lines().filter(|line| !line.trim().is_empty()) {
-            let value: Value = serde_json::from_str(line).map_err(fail("payouts.jsonl"))?;
+        for value in payouts(&self.dir)? {
             for (start, amount) in amounts(value.get("paid_by_interval"))? {
                 let sum = out.entry(start).or_insert(0);
                 *sum = sum.saturating_add(amount);

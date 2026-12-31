@@ -11,7 +11,7 @@ Install it on your validator's machine, give it the name of your validator and t
 Run this on the machine that will make the payouts:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/main/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/fnoufnou/voterpay/v0.1.0-beta.11/install.sh | sudo bash
 ```
 
 Logged in as root, for example in a container? Leave out `sudo`.
@@ -70,6 +70,8 @@ Want to take a look or change something? Type `voterpay` on your server. These a
 | `voterpay plan` | See who is owed what right now, without paying anything |
 | `voterpay run` | Pay now instead of waiting for the next hourly run |
 | `voterpay address` | Look up your payout address |
+| `voterpay payouts` | See the last payouts |
+| `voterpay voter ADDRESS` | See what one voter was owed and paid |
 | `voterpay logs` | See what the last runs did |
 | `voterpay portal` | Make a payout page for your website |
 | `voterpay setup` | Change your settings, such as Telegram or your vault |
@@ -111,7 +113,7 @@ cargo build --release --locked
 cargo test --locked
 ```
 
-Voterpay is built against Heartwood Core `v0.2.2-testnet.1` and uses the same versions of all shared packages. The tests run complete payouts against a simulated relay and indexer. With `examples/devnet_pay.rs` you can also pay on a local network of real nodes.
+Voterpay is built against Heartwood Core `v0.2.3-testnet.1` and uses the same versions of all shared packages. The tests run complete payouts against a simulated relay and indexer. With `examples/devnet_pay.rs` you can also pay on a local network of real nodes.
 
 Found a bug or missing something? Open an issue. Please leave out keys, phrases and tokens.
 

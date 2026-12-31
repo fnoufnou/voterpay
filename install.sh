@@ -15,7 +15,7 @@ set -euo pipefail
 # Only root can write to what is installed, also on a machine with a loose default.
 umask 022
 
-VERSION=0.1.0-beta.10
+VERSION=0.1.0-beta.11
 RUST=1.100.1
 REPO=https://github.com/fnoufnou/voterpay
 HOME_DIR=/opt/voterpay
@@ -478,6 +478,39 @@ T
   done
 }
 
+heartbeat() {
+  local url
+  if [ -n "$(setting heartbeat_url)" ]; then
+    yes_no "The alarm for a silent machine is on. Change it" n || return 0
+  else
+    cat <<'T'
+
+  If this machine goes down, Voterpay can't warn you. A free service such as
+  https://healthchecks.io can: Voterpay calls it every hour, and it tells you when the
+  calls stop. Make a check there with a period of 1 hour and a grace time of 1 day.
+T
+    yes_no "Switch this on" n || return 0
+  fi
+  while true; do
+    ask url "Address to call (or 'off')"
+    case "$url" in
+      off) save_setting heartbeat_url ""; note "The alarm is off."; return ;;
+      https://*[\"\\\ ]* | '') note "That does not look like an address." ;;
+      https://*)
+        save_setting heartbeat_url "$url"
+        if as_user "$HOME_DIR/bin/voterpay-notify" heartbeat 2> /dev/null; then
+          note "It answered. The alarm is on."
+          return
+        fi
+        save_setting heartbeat_url ""
+        note "This address did not answer."
+        ;;
+      *) note "The address starts with https://" ;;
+    esac
+    yes_no "Try again" y || return 0
+  done
+}
+
 portal() {
   local folder
   cat <<'T'
@@ -537,6 +570,7 @@ setup() {
   wallet
   vault
   telegram
+  heartbeat
   portal
 
   say "4/4 Switching the hourly payouts on"

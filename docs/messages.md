@@ -13,6 +13,8 @@ Did Voterpay send you a message, or does `voterpay status` show something you do
 | `refilled the payout wallet` or `the refill is not final yet` | Money for this payout went from your validator wallet to your payout wallet. Your voters are paid as soon as it has arrived |
 | `to your vault` | The rest of your rewards went to your vault |
 | `nothing goes to the vault while voters are not paid in full` | Your voters come first. The vault gets its part when they are paid |
+| `the window is about to end, so nothing is sent` | The money would arrive too late to count. You also get an `ACTION` message, because these voters miss out |
+| `made the batch smaller` | Some voters got many assets while a payout was on its way. The others are paid first, and the rest follows in the next payout |
 | `the vault gets its part in the next run` | Your indexer was a moment behind |
 | `another run holds the lock` | A run is already busy. With many voters that can take an hour or more. Wait until it's done |
 | `the figures changed while they were read` | Someone was paid from the same wallet during the run. The next run looks again and pays what is still owed |
@@ -38,6 +40,7 @@ Did Voterpay send you a message, or does `voterpay status` show something you do
 | `the declared terms name payout address` | You announced a different address than Voterpay's. Send a new `SHARE_DECLARE` with the address from `voterpay address` |
 | `is still owed ... its window ends in` | Time is running out for this interval. Solve the other messages first, today |
 | `was not paid in full` | Time ran out and this can't be repaired. Find out why, tell your voters, then type `voterpay acknowledge` to silence the message |
+| `holds too many assets` | The network takes no payment to this voter, who has thousands of different assets. Everyone else is paid. The voter is paid too if it gets rid of some in time |
 | `votes for its own validator` | You vote with your payout wallet, and a payment to itself doesn't count. Vote from another wallet |
 
 ## The relay and the indexer
